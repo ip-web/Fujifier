@@ -1,0 +1,338 @@
+diff --git a/greycard-master/crates/greycard-edit/src/edit.rs b/greycard-master/crates/greycard-edit/src/edit.rs
+index d029a4c..ec6b7af 100644
+--- a/greycard-master/crates/greycard-edit/src/edit.rs
++++ b/greycard-master/crates/greycard-edit/src/edit.rs
+@@ -7,9 +7,9 @@ use greycard_core::develop::DevelopSettings;
+ use greycard_core::develop::denoise::{DenoiseOptions, Strength};
+ 
+ use crate::{
+-    BlackWhite, Camera, Color, Curves, Demosaic, Detail, DisplayCurve, Geometry, Grading, Lens,
+-    Light, Loader, LocalWhite, LookLut, Mask, Mixer, Noise, OutputSharpen, Result, Sharpen, Tint,
+-    VERSION, WhiteBalance, grain, mask, migrate, retouch, vignette,
++    BlackWhite, Camera, Color, Curves, Demosaic, Detail, DisplayCurve, FilmEffects, Geometry,
++    Grading, Lens, Light, Loader, LocalWhite, LookLut, Mask, Mixer, Noise, OutputSharpen, Result,
++    Sharpen, Tint, VERSION, WhiteBalance, grain, mask, migrate, retouch, vignette,
+ };
+ 
+ /// A development, described.
+@@ -171,6 +171,14 @@ pub struct Edit {
+     /// always wrote.
+     #[serde(default, skip_serializing_if = "PointColor::is_neutral")]
+     pub point_color: PointColor,
++    /// The linear-light film effects: halation, diffusion and the
++    /// white-balance crossover. Separate from S41's display-referred
++    /// optical finish above, which works on the encoded picture; these
++    /// work on the exposure, before it ([`crate::film`]). Neutral is
++    /// left out of the sidecar, so an edit that never used them keeps
++    /// the bytes it always wrote.
++    #[serde(default, skip_serializing_if = "FilmEffects::is_neutral")]
++    pub film: FilmEffects,
+ }
+ 
+ fn optics_zero(value: &f32) -> bool {
+@@ -788,6 +796,7 @@ impl Default for Edit {
+             halation: 0.0,
+             calibration: CameraCalibration::default(),
+             point_color: PointColor::default(),
++            film: FilmEffects::default(),
+         }
+     }
+ }
+diff --git a/greycard-master/crates/greycard-edit/src/film.rs b/greycard-master/crates/greycard-edit/src/film.rs
+new file mode 100644
+index 0000000..4cba269
+--- /dev/null
++++ b/greycard-master/crates/greycard-edit/src/film.rs
+@@ -0,0 +1,149 @@
++//! The linear-light film effects: halation, diffusion, and the
++//! white-balance crossover.
++//!
++//! These are not S41's optical finish ([`crate::Edit::bleach_bypass`],
++//! `fade`, `highlight_diffusion`, `halation`). That stage is
++//! display-referred: it is laid on the encoded picture after the look
++//! table, as a print would be. A film's halation and diffusion are
++//! emulsion effects of the negative, so their parameters are read in
++//! linear light: the glow is taken from scene radiance, not from the
++//! display encoding, and the white-balance crossover tints the exposure's
++//! shadows and highlights rather than the print's. The two sets are
++//! independent, and an edit may use both.
++//!
++//! Every field has a neutral default, and a neutral film is an exact
++//! no-op: [`FilmEffects::is_neutral`] is true only for the default, and
++//! [`crate::Edit`] leaves the section out of its JSON then, so an edit
++//! that never used the panel writes the bytes it always wrote.
++
++use serde::{Deserialize, Serialize};
++
++/// The linear-light film effects of an edit.
++///
++/// The three `*_amount` fields are the switches, 0..1 with zero off; the
++/// fields beside each shape an effect and act only through its amount.
++/// Each field's default is its neutral value, so a section read from an
++/// older file, or one with a field left out, is neutral in it.
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct FilmEffects {
++    /// The halation glow's strength, 0..1; 0 is off.
++    pub halation_amount: f32,
++    /// The scene level the glow takes hold above, 0..1.
++    pub halation_threshold: f32,
++    /// The glow's radius, as a fraction of the frame's short edge.
++    pub halation_radius: f32,
++    /// The glow's tint, in hue degrees around the red-orange axis.
++    pub halation_tint: f32,
++    /// How much of the source the glow's core keeps.
++    pub halation_core: f32,
++    /// The diffusion's strength, 0..1; 0 is off.
++    pub diffusion_amount: f32,
++    /// The scene level the diffusion takes hold above, 0..1.
++    pub diffusion_threshold: f32,
++    /// The diffusion's radius, as a fraction of the frame's short edge.
++    pub diffusion_radius: f32,
++    /// How softly the diffusion's highlights roll into its glow.
++    pub diffusion_rolloff: f32,
++    /// A lift of the midtones under the diffusion.
++    pub diffusion_mid_lift: f32,
++    /// Whether the diffusion reuses the halation's glow pass.
++    pub diffusion_reuse_halation: bool,
++    /// The white-balance crossover's strength, 0..1; 0 is off.
++    pub wb_amount: f32,
++    /// The shadow end's tint, -1..1.
++    pub wb_shadow: f32,
++    /// The highlight end's tint, -1..1.
++    pub wb_highlight: f32,
++}
++
++impl Default for FilmEffects {
++    fn default() -> Self {
++        Self {
++            halation_amount: 0.0,
++            halation_threshold: 0.5,
++            halation_radius: 0.5,
++            halation_tint: 20.0,
++            halation_core: 0.35,
++            diffusion_amount: 0.0,
++            diffusion_threshold: 0.5,
++            diffusion_radius: 0.5,
++            diffusion_rolloff: 0.5,
++            diffusion_mid_lift: 0.0,
++            diffusion_reuse_halation: false,
++            wb_amount: 0.0,
++            wb_shadow: 0.0,
++            wb_highlight: 0.0,
++        }
++    }
++}
++
++impl FilmEffects {
++    /// Whether this is the default, field for field: the effects change
++    /// no pixel then, and the section is left out of the JSON.
++    pub fn is_neutral(&self) -> bool {
++        *self == Self::default()
++    }
++
++    /// Whether the glow pass has anything to do: a halation or a
++    /// diffusion amount past the threshold a shader's zero test uses.
++    pub fn spatial_active(&self) -> bool {
++        self.halation_amount > 0.005 || self.diffusion_amount > 0.005
++    }
++
++    /// Whether any film effect acts: the glow pass or the white-balance
++    /// crossover.
++    pub fn acts(&self) -> bool {
++        self.spatial_active() || self.wb_amount > 0.005
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::Edit;
++
++    #[test]
++    fn neutral_is_the_default_and_is_neutral() {
++        let neutral = FilmEffects::default();
++        assert!(neutral.is_neutral());
++        assert!(!neutral.spatial_active());
++        assert!(!neutral.acts());
++    }
++
++    #[test]
++    fn neutral_is_not_written() {
++        let json = serde_json::to_string(&Edit::default()).unwrap();
++        assert!(!json.contains("\"film\""), "{json}");
++    }
++
++    #[test]
++    fn a_partial_object_reads_with_defaults() {
++        let edit: Edit = serde_json::from_str(r#"{"film":{"halation_amount":0.5}}"#).unwrap();
++        assert_eq!(edit.film.halation_amount, 0.5);
++        assert_eq!(
++            edit.film.halation_radius,
++            FilmEffects::default().halation_radius
++        );
++        assert_eq!(edit.film.wb_amount, 0.0);
++        assert!(edit.film.spatial_active());
++        assert!(edit.film.acts());
++    }
++
++    #[test]
++    fn spatial_active_is_amounts_only() {
++        let mut film = FilmEffects {
++            wb_amount: 1.0,
++            ..FilmEffects::default()
++        };
++        assert!(!film.spatial_active());
++        assert!(film.acts());
++        film.halation_amount = 0.005;
++        assert!(!film.spatial_active());
++        film.halation_amount = 0.006;
++        assert!(film.spatial_active());
++        film.halation_amount = 0.0;
++        film.diffusion_amount = 0.006;
++        assert!(film.spatial_active());
++    }
++}
+diff --git a/greycard-master/crates/greycard-edit/src/levels.rs b/greycard-master/crates/greycard-edit/src/levels.rs
+index c9bcb60..c191732 100644
+--- a/greycard-master/crates/greycard-edit/src/levels.rs
++++ b/greycard-master/crates/greycard-edit/src/levels.rs
+@@ -106,6 +106,14 @@ pub const LEVELS: &[Level] = &[
+         name: "point_color",
+         holds: |e| !e.point_color.is_neutral(),
+     },
++    // S47: the linear-light film effects, halation, diffusion and the
++    // white-balance crossover. A build at 20 reads them as neutral and
++    // would drop the section from every state it writes.
++    Level {
++        level: 21,
++        name: "film",
++        holds: |e| !e.film.is_neutral(),
++    },
+ ];
+ 
+ /// The highest level this build reads and writes under: the table's
+diff --git a/greycard-master/crates/greycard-edit/src/lib.rs b/greycard-master/crates/greycard-edit/src/lib.rs
+index 321b17c..1e7569a 100644
+--- a/greycard-master/crates/greycard-edit/src/lib.rs
++++ b/greycard-master/crates/greycard-edit/src/lib.rs
+@@ -20,6 +20,7 @@ pub mod bw;
+ pub mod camera;
+ pub mod color;
+ pub mod curve;
++pub mod film;
+ pub mod geometry;
+ pub mod grading;
+ pub mod grain;
+@@ -60,6 +61,7 @@ pub use bw::BlackWhite;
+ pub use camera::Camera;
+ pub use color::Color;
+ pub use curve::{CurveLut, Curves, Parametric};
++pub use film::FilmEffects;
+ pub use geometry::Geometry;
+ pub use grading::Grading;
+ pub use grain::{Grain, LocalGrain};
+diff --git a/greycard-master/crates/greycard-edit/src/sparse/census.rs b/greycard-master/crates/greycard-edit/src/sparse/census.rs
+index c6d3e3a..95b9214 100644
+--- a/greycard-master/crates/greycard-edit/src/sparse/census.rs
++++ b/greycard-master/crates/greycard-edit/src/sparse/census.rs
+@@ -54,10 +54,11 @@ use crate::mask::{Component, LandscapeGroup, Mask, Person, Pick, Route, Shape, S
+ use crate::retouch::{self, Patch, Retouch};
+ use crate::sections::{WhiteMode, WhiteOffset, WhiteWire};
+ use crate::{
+-    Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail, DisplayCurve,
+-    Edit, Grading, Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer,
+-    Noise, OutputSharpen, Parametric, PointColor, PointSwatch, Sharpen, Tint, Tone, VERSION,
+-    Vignette, WhiteBalance, camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
++    Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail,
++    DisplayCurve, Edit, FilmEffects, Grading, Learned, Lens, LensChoice, Light, LocalGrain,
++    LocalWhite, Look, LookLut, Mixer, Noise, OutputSharpen, Parametric, PointColor, PointSwatch,
++    Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance, camera::ProfileChoice, grading::Wheel,
++    grain::Grain, look::LutChoice,
+ };
+ 
+ /// The fields and variants added since schema 10, each with the
+@@ -114,6 +115,8 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
+     ("calibration.blue_saturation", 19, "0.0"),
+     // S46: Point Color, a section of swatches added whole.
+     ("point_color", 20, "{}"),
++    // S47: the linear-light film effects, a section added whole.
++    ("film", 21, "{}"),
+ ];
+ 
+ /// What a reader fills at 10, and the variants at 10: with their paths
+@@ -466,6 +469,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
+         halation,
+         calibration => calibration_tree,
+         point_color => point_color_tree,
++        film => film_tree,
+     } never { unturned })
+ }
+ 
+@@ -533,6 +537,29 @@ fn point_swatch_tree(s: &PointSwatch) -> Value {
+     )
+ }
+ 
++/// S47: the linear-light film effects, taken apart whole.
++fn film_tree(f: &FilmEffects) -> Value {
++    take!(
++        f,
++        FilmEffects {
++            halation_amount,
++            halation_threshold,
++            halation_radius,
++            halation_tint,
++            halation_core,
++            diffusion_amount,
++            diffusion_threshold,
++            diffusion_radius,
++            diffusion_rolloff,
++            diffusion_mid_lift,
++            diffusion_reuse_halation,
++            wb_amount,
++            wb_shadow,
++            wb_highlight,
++        }
++    )
++}
++
+ fn white_balance_tree(w: &WhiteBalance) -> Value {
+     note(white_balance_enum(), w);
+     let wire = WhiteWire::from(w.clone());
+@@ -1045,6 +1072,22 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
+             lum_range: 65.0,
+         }],
+     };
++    e.film = FilmEffects {
++        halation_amount: 0.6,
++        halation_threshold: 0.4,
++        halation_radius: 0.7,
++        halation_tint: 30.0,
++        halation_core: 0.5,
++        diffusion_amount: 0.5,
++        diffusion_threshold: 0.3,
++        diffusion_radius: 0.8,
++        diffusion_rolloff: 0.6,
++        diffusion_mid_lift: 0.2,
++        diffusion_reuse_halation: true,
++        wb_amount: 0.4,
++        wb_shadow: -0.3,
++        wb_highlight: 0.3,
++    };
+     e.lens.chosen = LensChoice::Database("A lens".into());
+     e.look_lut.lut = LutChoice::Named("A look".into());
+     e.highlight_fill = Some("hl-1".into());
+diff --git a/greycard-master/crates/greycard-viewport/src/render/tests.rs b/greycard-master/crates/greycard-viewport/src/render/tests.rs
+index 9f3a9b5..4ead916 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/tests.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/tests.rs
+@@ -7477,6 +7477,9 @@ fn case_fields(case: &Case, seen: &mut Moved) {
+         // `random_case` moves none of them: named here, not marked.
+         calibration: _,
+         point_color: _,
++        // S47: the linear-light film effects have no shader stage yet;
++        // `random_case` moves none of them.
++        film: _,
+         // S41: the optical finish is the CPU finish's; the shader has
+         // none of it, so a state that uses it is not previewed here.
+         bleach_bypass: _,
