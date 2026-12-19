@@ -66,8 +66,13 @@ neutral plan returns the pixel unchanged, bit for bit. The C# mapper
 omits the `film` section entirely at neutral, so an edit that never used
 the panel writes the JSON it always wrote. The shaping fields (threshold,
 radius, tint, core, rolloff, mid lift and the two crossover tints) act
-only through their amount. `GreyCardFilmNativeTests` holds a fully
-specified neutral film to the default render byte for byte.
+only through their amount in the native plan. The C# side's
+`FilmEffectsSettings.IsNeutral` is stricter: it also requires every
+shaping field at its default, so a zero-amount film with a moved radius
+counts as non-neutral to the mapper - it writes a `film` block that
+changes nothing and keeps the viewport on the CPU finish. That is a
+conservative test, not a render difference. `GreyCardFilmNativeTests`
+holds a fully specified neutral film to the default render byte for byte.
 
 ## CPU-only viewport
 
@@ -82,6 +87,15 @@ therefore the CPU draft's latency, not the GPU's, and the presented
 cadence is one coalesced draft at a time: a new tick marks the loop dirty
 and only the latest edit is drawn.
 
+While a drag moves the film's spatial block (the halation or diffusion
+amounts, or their shaping fields), the interactive CPU draft renders a
+copy of the edit with the halation and diffusion amounts at zero: the
+preview keeps the settled halo on screen and only the white-balance
+crossover updates live, and the full glow lands with the debounced
+settle. A drag that leaves the spatial block alone - exposure under an
+existing halo - keeps the glow in the draft. The copy is the draft's own;
+the photo's edit and the catalog are never mutated.
+
 ## Radius at a small preview
 
 The blur radius is a fraction of the finished frame's short edge:
@@ -93,9 +107,10 @@ frame reaches the 8-sample clamp.
 
 ## Memory
 
-One channel is processed at a time, so the glow pass holds one work plane
-plus one output plane per acting effect, plus a scratch row: 16 bytes per
-half-resolution sample for one effect, 28 for both. A 60 MP frame
+One channel is processed at a time: the glow pass holds one shared work
+plane plus three channel output planes per acting effect, plus a scratch
+row. That is 16 bytes per half-resolution sample for one effect (4 for the
+work plane + 3x4 for its output) and 28 for both (4 + 6x4). A 60 MP frame
 (9504x6336) is 15.05 M samples at half resolution: about 241 MB for one
 effect and 421 MB for both. The crossover is pointwise and allocates
 nothing.
@@ -120,14 +135,31 @@ Measured 2026-12-19 on this machine: Intel Core i7-13700HX (16 cores, 24
 logical processors), .NET 11.0.1, CPU finish only - no GPU or viewport
 adapter is involved. Research numbers, not a gate.
 
+A second run of the same test added the interactive draft scale
+(`MaxEdge: 960`, a 0.6 edge; source 633x950, same target):
+
+| Case | Draft-scale median |
+|---|---|
+| neutral | 94.7 ms |
+| halation 50 | 195.2 ms |
+| diffusion 50 | 174.4 ms |
+| halation + diffusion 50 | 265.5 ms |
+| halation + diffusion 100 | 257.1 ms |
+| WB crossover 50 | 93.4 ms |
+
+The draft scale barely moves the film cost: the half-resolution glow
+shrinks with the source, but the screening and the crossover run per
+output pixel at the 1600x1000 target. Halation + diffusion stays about
+2.7x the neutral draft, which is why the draft drops the glow during a
+film-spatial drag rather than relying on a smaller draft edge.
+
 The crossover is nearly free against the baseline. The two glows are the
-stage's cost - roughly two to three times the rest of the CPU frame - so
-they are the part worth watching, but they do not prove a new scheduling
-mechanism necessary: the drag's CPU draft renders at a reduced draft edge
-(0.55–1.0 of the fit preview's long edge), which cuts the glow's sample
-count quadratically, and the existing draft-plus-settle already keeps
-full quality off the interactive frame. A future WGSL film stage, or a
-lower draft scale, is the improvement path.
+stage's cost - up to 3.3x the CPU finish baseline - and the draft table
+shows the draft edge alone does not fix that. The existing
+draft-plus-settle, with the glow dropped from the draft while a
+film-spatial drag runs, keeps the interactive frame near the neutral
+cost; no new scheduler is involved. A future WGSL film stage is the
+remaining improvement path.
 
 ## Presets
 

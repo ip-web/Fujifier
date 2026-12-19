@@ -53,7 +53,7 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRadius"] = "扩散半径",
                 ["EditorFilmDiffusionRolloff"] = "扩散衰减",
                 ["EditorFilmDiffusionMidLift"] = "中间调提升",
-                ["EditorFilmDiffusionReuseHalation"] = "复用光晕",
+                ["EditorFilmDiffusionReuseHalation"] = "复用光晕蒙版",
                 ["EditorFilmWbAmount"] = "白平衡强度",
                 ["EditorFilmWbShadow"] = "白平衡阴影",
                 ["EditorFilmWbHighlight"] = "白平衡高光",

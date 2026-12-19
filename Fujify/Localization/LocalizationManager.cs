@@ -1544,7 +1544,7 @@ namespace Fujify.Localization
             fr["EditorFilmDiffusionRadius"] = "Rayon de diffusion";
             fr["EditorFilmDiffusionRolloff"] = "Atténuation de la diffusion";
             fr["EditorFilmDiffusionMidLift"] = "Relèvement des tons moyens";
-            fr["EditorFilmDiffusionReuseHalation"] = "Réutiliser le halo d'halation";
+            fr["EditorFilmDiffusionReuseHalation"] = "Réutiliser le masque d'halation";
             fr["EditorFilmWbAmount"] = "Intensité de la balance des blancs";
             fr["EditorFilmWbShadow"] = "Ombres de la balance des blancs";
             fr["EditorFilmWbHighlight"] = "Hautes lumières de la balance des blancs";
@@ -2289,7 +2289,7 @@ namespace Fujify.Localization
             es["EditorFilmDiffusionRadius"] = "Radio de difusión";
             es["EditorFilmDiffusionRolloff"] = "Atenuación de la difusión";
             es["EditorFilmDiffusionMidLift"] = "Elevación de medios tonos";
-            es["EditorFilmDiffusionReuseHalation"] = "Reutilizar el halo de halación";
+            es["EditorFilmDiffusionReuseHalation"] = "Reutilizar la máscara de halación";
             es["EditorFilmWbAmount"] = "Cantidad de balance de blancos";
             es["EditorFilmWbShadow"] = "Sombras del balance de blancos";
             es["EditorFilmWbHighlight"] = "Altas luces del balance de blancos";
@@ -3034,7 +3034,7 @@ namespace Fujify.Localization
             de["EditorFilmDiffusionRadius"] = "Diffusionsradius";
             de["EditorFilmDiffusionRolloff"] = "Diffusions-Abblendung";
             de["EditorFilmDiffusionMidLift"] = "Mitteltöne anheben";
-            de["EditorFilmDiffusionReuseHalation"] = "Halationsglühen wiederverwenden";
+            de["EditorFilmDiffusionReuseHalation"] = "Halationsmaske wiederverwenden";
             de["EditorFilmWbAmount"] = "Weißabgleich-Menge";
             de["EditorFilmWbShadow"] = "Weißabgleich-Schatten";
             de["EditorFilmWbHighlight"] = "Weißabgleich-Lichter";

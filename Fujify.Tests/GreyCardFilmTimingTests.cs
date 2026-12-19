@@ -32,9 +32,10 @@ namespace Fujify.Tests
     /// <summary>
     /// S6 study: the film stage's cost against the CPU finish baseline at a
     /// 1600x1000 viewport target, on the 61 MP Sony sample (Nikon-Z6.NEF
-    /// when it is absent). One warmup plus three timed renders per case;
-    /// the median is printed. No timing assertion: this is a measurement,
-    /// not a gate.
+    /// when it is absent), at the full preview edge and at the interactive
+    /// draft's 0.6 scale. One warmup plus three timed renders per case; the
+    /// median is printed. No timing assertion: this is a measurement, not a
+    /// gate.
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Study")]
@@ -60,15 +61,21 @@ namespace Fujify.Tests
             }
             if (!TestRequirements.Fixture(_output, raw, Path.GetFileName(raw))) return;
 
+            await MeasureScaleAsync(raw, "full preview edge", maxEdge: 1600);
+            await MeasureScaleAsync(raw, "interactive draft scale 0.6", maxEdge: 960);
+        }
+
+        private async Task MeasureScaleAsync(string raw, string scaleLabel, int maxEdge)
+        {
             await using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
-                raw, new RenderOpenOptions(MaxEdge: 1600));
+                raw, new RenderOpenOptions(MaxEdge: maxEdge));
             float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
 
             _output.WriteLine(
-                "source: {0} {1}x{2}; target 1600x1000; CPU finish only (no viewport adapter is queried); " +
-                "{3} logical processor(s), {4}, {5}",
-                Path.GetFileName(raw), image.Width, image.Height,
+                "== {0}: MaxEdge {1}; source {2} {3}x{4}; target 1600x1000; CPU finish only " +
+                "(no viewport adapter is queried); {5} logical processor(s), {6}, {7}",
+                scaleLabel, maxEdge, Path.GetFileName(raw), image.Width, image.Height,
                 Environment.ProcessorCount, RuntimeInformation.ProcessArchitecture,
                 RuntimeInformation.FrameworkDescription);
 
@@ -127,9 +134,9 @@ namespace Fujify.Tests
             }
 
             _output.WriteLine(
-                "CPU finish baseline (neutral) at this target: {0:F1} ms; " +
+                "CPU finish baseline (neutral) at {0}: {1:F1} ms; " +
                 "the film cases above are the same finish with the linear-light stage acting",
-                neutralMs);
+                scaleLabel, neutralMs);
         }
 
         private static RawEditParameters BaseEdit() => new()
