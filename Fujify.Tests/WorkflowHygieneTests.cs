@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Xunit;
 
 namespace Fujify.Tests
@@ -36,6 +37,7 @@ namespace Fujify.Tests
     {
         private static readonly Regex UsesLine = new(@"^\s*(?:-\s*)?uses:\s*(?<target>\S+)", RegexOptions.Multiline);
         private static readonly Regex PinnedAction = new(@"^[^/\s]+/[^@\s]+@[0-9a-f]{40}$");
+        private static readonly Regex JobKey = new(@"^  [A-Za-z0-9_-]+:[ \t]*$", RegexOptions.Multiline);
 
         [Fact]
         public void WorkflowActionsArePinnedToCommitShas()
@@ -101,6 +103,92 @@ namespace Fujify.Tests
 
             string multiplatform = File.ReadAllText(Path.Combine(root, ".github", "workflows", "multiplatform.yml"));
             Assert.Contains("Start-Process -FilePath \"./publish/win-x64/Fujifier.exe\" -Wait -PassThru", multiplatform);
+        }
+
+        [Fact]
+        public void AppleHeadsBuildWithTheProjectTargetFrameworks()
+        {
+            string root = FindRepoRoot();
+            string desktopTfm = ReadTargetFramework(Path.Combine(root, "Fujify", "Fujify.csproj"));
+            string iosTfm = ReadTargetFramework(Path.Combine(root, "Fujify.iOS", "Fujify.iOS.csproj"));
+
+            // The heads job must build both Apple heads with the TFMs their
+            // projects declare: a stale -f net10.0 cannot restore at all.
+            string heads = JobSection(ReadWorkflow(root, "greycard-ffi-platforms.yml"), "heads");
+            Assert.Contains($"-f {desktopTfm}", heads);
+            Assert.Contains($"-f {iosTfm}", heads);
+            Assert.DoesNotContain("net10.0", heads);
+
+            string buildIos = JobSection(ReadWorkflow(root, "multiplatform.yml"), "build-ios");
+            Assert.Contains($"-f {iosTfm}", buildIos);
+            Assert.DoesNotContain("net10.0-ios", buildIos);
+        }
+
+        [Fact]
+        public void IosSimulatorArchiveIsBuiltAndUploaded()
+        {
+            string root = FindRepoRoot();
+            string apple = JobSection(ReadWorkflow(root, "greycard-ffi-platforms.yml"), "apple");
+
+            // Universal simulator archive: both Rust targets, staged per RID,
+            // lipo'd, verified, and uploaded for the Apple heads.
+            Assert.Contains("aarch64-apple-ios-sim", apple);
+            Assert.Contains("x86_64-apple-ios", apple);
+            Assert.Contains("--target aarch64-apple-ios-sim --rid iossim-arm64", apple);
+            Assert.Contains("--target x86_64-apple-ios --rid iossim-x64", apple);
+            Assert.Contains("lipo -create stage/iossim-arm64/libgreycard_ffi.a stage/iossim-x64/libgreycard_ffi.a", apple);
+            Assert.Contains("-output stage/iossim-universal/libgreycard_ffi.a", apple);
+            Assert.Contains("verify-greycard-library.py stage/iossim-universal/libgreycard_ffi.a", apple);
+            Assert.Contains("name: greycard-ffi-iossim-universal", apple);
+
+            // The heads job hands the artifact to the iOS project under the
+            // simulator file name it links for iossimulator RIDs.
+            string heads = JobSection(ReadWorkflow(root, "greycard-ffi-platforms.yml"), "heads");
+            Assert.Contains("cp artifacts/iossim-universal/libgreycard_ffi.a Fujify.iOS/Frameworks/libgreycard_ffi_sim.a", heads);
+
+            string iosProject = File.ReadAllText(Path.Combine(root, "Fujify.iOS", "Fujify.iOS.csproj"));
+            Assert.Contains(@"Frameworks\libgreycard_ffi_sim.a", iosProject);
+            Assert.Contains("StartsWith('iossimulator')", iosProject);
+        }
+
+        [Fact]
+        public void WorkflowIndentationUsesSpaces()
+        {
+            string root = FindRepoRoot();
+            var offenders = new List<string>();
+            foreach (string workflow in WorkflowFiles(root))
+            {
+                // YAML forbids tabs in indentation: one tab invalidates the file.
+                if (Regex.IsMatch(File.ReadAllText(workflow), @"(?m)^ *\t"))
+                {
+                    offenders.Add(Path.GetFileName(workflow));
+                }
+            }
+
+            Assert.True(offenders.Count == 0, "Tabs in YAML indentation: " + string.Join(", ", offenders));
+        }
+
+        private static string ReadWorkflow(string root, string fileName)
+        {
+            return File.ReadAllText(Path.Combine(root, ".github", "workflows", fileName));
+        }
+
+        private static string JobSection(string workflowText, string jobName)
+        {
+            string text = workflowText.Replace("\r\n", "\n");
+            Match start = Regex.Match(text, "^  " + Regex.Escape(jobName) + @":[ \t]*$", RegexOptions.Multiline);
+            Assert.True(start.Success, $"Job '{jobName}' not found in workflow");
+            Match next = JobKey.Match(text, start.Index + start.Length);
+            int end = next.Success ? next.Index : text.Length;
+            return text.Substring(start.Index, end - start.Index);
+        }
+
+        private static string ReadTargetFramework(string projectPath)
+        {
+            XDocument document = XDocument.Load(projectPath);
+            XElement? node = document.Descendants("TargetFramework").FirstOrDefault();
+            Assert.True(node != null, $"{Path.GetFileName(projectPath)} does not set TargetFramework");
+            return node!.Value.Trim();
         }
 
         private static IEnumerable<string> WorkflowFiles(string root)
