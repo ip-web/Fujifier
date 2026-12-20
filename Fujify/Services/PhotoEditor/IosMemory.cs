@@ -54,7 +54,9 @@ namespace Fujify.Services.PhotoEditor
 
         internal const string EntryPoint = "os_proc_available_memory";
 
-        [DllImport(LibraryName, EntryPoint = EntryPoint)]
+        [DllImport(
+            LibraryName, EntryPoint = EntryPoint,
+            CallingConvention = CallingConvention.Cdecl)]
         private static extern UIntPtr os_proc_available_memory();
 
         /// <summary>The process's remaining headroom before jetsam, or 0
@@ -96,19 +98,6 @@ namespace Fujify.Services.PhotoEditor
         {
             ulong value = available;
             return value == 0 || value > long.MaxValue ? 0 : (long)value;
-        }
-
-        /// <summary>The share of a process-available figure a caller may
-        /// claim: <paramref name="fraction"/> is clamped to [0, 1], a zero
-        /// or non-positive fraction answers 0, and the product saturates at
-        /// <see cref="long.MaxValue"/>. Pure, so the fraction math is
-        /// testable on Windows; <see cref="ViewportMemoryBudget.Compute"/>
-        /// applies the same mobile fraction to the snapshot.</summary>
-        internal static long BudgetBytes(nuint available, double fraction)
-        {
-            if (available == 0 || !(fraction > 0)) return 0;
-            double bytes = (double)available * Math.Min(fraction, 1.0);
-            return bytes >= long.MaxValue ? long.MaxValue : (long)bytes;
         }
     }
 }
