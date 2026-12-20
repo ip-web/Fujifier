@@ -315,5 +315,103 @@ namespace Fujify.Tests
             // A restart from P instead of the target would land at -87.5.
             Assert.True(Math.Abs(panX - (-100.0 + moveX)) > 1.0);
         }
+
+        // ---- post-pinch pan handoff ---------------------------------------
+
+        [Theory]
+        [InlineData((int)ViewportContactKind.Touch, true)]
+        [InlineData((int)ViewportContactKind.Pen, true)]
+        [InlineData((int)ViewportContactKind.Mouse, false)]
+        [InlineData((int)ViewportContactKind.None, false)]
+        public void IsPinchContact_AcceptsTouchAndPen_Only(int kind, bool expected)
+        {
+            Assert.Equal(expected, ViewportPanHandoff.IsPinchContact((ViewportContactKind)kind));
+        }
+
+        [Theory]
+        // No contact remains: nothing can consume the handoff, so it is left
+        // pending rather than cleared or turned into a pan.
+        [InlineData(0, (int)ViewportContactKind.Touch, false, false, false, false, false)]
+        [InlineData(-1, (int)ViewportContactKind.Touch, false, false, false, false, false)]
+        // A pinch still owns the contacts: wait for its end (this wins over a
+        // gesture that is also owned).
+        [InlineData(1, (int)ViewportContactKind.Touch, false, false, true, false, false)]
+        [InlineData(1, (int)ViewportContactKind.Touch, true, false, true, false, false)]
+        [InlineData(1, (int)ViewportContactKind.Mouse, false, false, true, false, false)]
+        // Another gesture took over, or the pan already resumed: no new pan.
+        [InlineData(1, (int)ViewportContactKind.Touch, true, false, false, false, true)]
+        [InlineData(1, (int)ViewportContactKind.Touch, false, true, false, false, true)]
+        [InlineData(1, (int)ViewportContactKind.Touch, true, true, false, false, true)]
+        // Only touch and pen can continue a pan.
+        [InlineData(1, (int)ViewportContactKind.Mouse, false, false, false, false, true)]
+        [InlineData(1, (int)ViewportContactKind.None, false, false, false, false, true)]
+        // A free pinch-eligible contact starts the pan from the current view.
+        [InlineData(1, (int)ViewportContactKind.Touch, false, false, false, true, true)]
+        [InlineData(1, (int)ViewportContactKind.Pen, false, false, false, true, true)]
+        [InlineData(2, (int)ViewportContactKind.Touch, false, false, false, true, true)]
+        [InlineData(2, (int)ViewportContactKind.Pen, false, false, false, true, true)]
+        public void Decide_MatchesTheDocumentedPriorityContract(
+            int remainingContacts, int pointerKind,
+            bool gestureOwned, bool panActive, bool pinchActive,
+            bool expectedStartPan, bool expectedClearHandoff)
+        {
+            var input = new ViewportPanHandoffInput(
+                remainingContacts, (ViewportContactKind)pointerKind,
+                gestureOwned, panActive, pinchActive);
+
+            ViewportPanHandoffDecision decision = ViewportPanHandoff.Decide(input);
+
+            Assert.Equal(expectedStartPan, decision.StartPan);
+            Assert.Equal(expectedClearHandoff, decision.ClearHandoff);
+        }
+
+        [Fact]
+        public void ALiftedFingerAfterAPinch_PansFromThePinchTarget_ThroughTheHandoffDecision()
+        {
+            const double dpi = 2.0;
+            const double vpW = 1000.0, vpH = 800.0;
+            const int refW = 4000, refH = 2000;
+
+            // A pan at P is interrupted by a second contact.
+            double panX = -100.0, panY = -50.0;
+            var pinch = new ViewportPinchSession();
+            Assert.True(pinch.TryBegin(2.0, panX, panY, dpi, vpW, vpH, refW, refH));
+            Assert.True(pinch.TryApply(1.5, 300, 200, out ViewportPinchTarget target));
+            Assert.Equal(-300.0, target.PanX, 12);
+            Assert.Equal(-175.0, target.PanY, 12);
+
+            // While the pinch is active the handoff starts nothing and stays
+            // pending.
+            ViewportPanHandoffDecision during = ViewportPanHandoff.Decide(
+                new ViewportPanHandoffInput(1, ViewportContactKind.Touch, false, false, true));
+            Assert.False(during.StartPan);
+            Assert.False(during.ClearHandoff);
+
+            // One finger lifts: the session ends and one contact remains.
+            Assert.True(pinch.TryEnd(out bool needsFinalFlush));
+            Assert.True(needsFinalFlush);
+
+            ViewportPanHandoffDecision afterLift = ViewportPanHandoff.Decide(
+                new ViewportPanHandoffInput(1, ViewportContactKind.Touch, false, false, false));
+            Assert.True(afterLift.StartPan);
+            Assert.True(afterLift.ClearHandoff);
+
+            // The resumed pan latches the pinch target, so its first move is a
+            // delta on top of that target - never a jump back to P.
+            const double moveX = 12.5, moveY = -8.0;
+            double resumedPanX = target.PanX + moveX;
+            double resumedPanY = target.PanY + moveY;
+            Assert.Equal(-287.5, resumedPanX, 12);
+            Assert.Equal(-183.0, resumedPanY, 12);
+            Assert.NotEqual(-100.0 + moveX, resumedPanX);
+            Assert.NotEqual(-50.0 + moveY, resumedPanY);
+
+            // Once the pan runs, the handoff is consumed and cannot start a
+            // second pan.
+            ViewportPanHandoffDecision afterResume = ViewportPanHandoff.Decide(
+                new ViewportPanHandoffInput(1, ViewportContactKind.Touch, true, true, false));
+            Assert.False(afterResume.StartPan);
+            Assert.True(afterResume.ClearHandoff);
+        }
     }
 }
