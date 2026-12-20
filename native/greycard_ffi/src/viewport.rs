@@ -1100,6 +1100,13 @@ pub unsafe extern "C" fn gc_viewport_memory(
         if viewport.is_null() || out.is_null() {
             return GC_ERR_INVALID_ARGUMENT;
         }
+        // The struct is written whole, so the caller's must hold every
+        // field of it: an older, smaller one is refused rather than
+        // overrun (the ABI's struct_size contract).
+        let caller = unsafe { &*out };
+        if (caller.struct_size as usize) < std::mem::size_of::<GcViewportMemory>() {
+            return crate::GC_ERR_ABI;
+        }
         let viewport = unsafe { &*viewport };
         let source_bytes = viewport
             .source
@@ -1904,7 +1911,7 @@ mod tests {
         );
 
         let mut memory = GcViewportMemory {
-            struct_size: 0,
+            struct_size: std::mem::size_of::<GcViewportMemory>() as u32,
             abi_version: 0,
             source_bytes: 0,
             target_bytes: 0,
@@ -1915,6 +1922,16 @@ mod tests {
             total_bytes: 0,
         };
         assert_eq!(unsafe { gc_viewport_memory(viewport, &mut memory) }, crate::GC_OK);
+        // A caller's struct from before the film bytes is refused, not
+        // written past.
+        let mut older = GcViewportMemory {
+            struct_size: (std::mem::size_of::<GcViewportMemory>() - 8) as u32,
+            ..memory
+        };
+        assert_eq!(
+            unsafe { gc_viewport_memory(viewport, &mut older) },
+            crate::GC_ERR_ABI
+        );
         eprintln!(
             "viewport memory: source {} B, target {} B, LUT {} B, tables {} B",
             memory.source_bytes, memory.target_bytes, memory.lut_bytes, memory.transfer_bytes
