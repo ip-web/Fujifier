@@ -176,9 +176,9 @@ Write-Host $workloads
 # Detect Java SDK
 if (-not $env:JAVA_HOME) {
     $possibleJdks = @(
-        (Get-ChildItem "C:\Program Files\Microsoft\jdk-17*" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName,
-        (Get-ChildItem "C:\Program Files\Eclipse Adoptium\jdk-17*" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName,
-        (Get-ChildItem "C:\Program Files\Java\jdk-17*" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+        (Get-ChildItem "C:\Program Files\Microsoft\jdk-21*" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName,
+        (Get-ChildItem "C:\Program Files\Eclipse Adoptium\jdk-21*" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName,
+        (Get-ChildItem "C:\Program Files\Java\jdk-21*" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
     )
     foreach ($j in $possibleJdks) {
         if ($j -and (Test-Path $j)) {

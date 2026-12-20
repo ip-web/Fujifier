@@ -25,7 +25,7 @@ Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → con
 | Native (Linux) | `cargo build --release` in `native/dnglab_ffi`; `cargo build --lib --release` in `tools/Raw2Raf` |
 | Native (macOS) | `cargo build --release --target aarch64-apple-darwin` (and `x86_64-apple-darwin`) in crate dir |
 | Native (Android) | `cargo ndk -t arm64-v8a -t x86_64 -P 26 -o Fujify.Android/libs build --release` in crate dir |
-| Android APK | `dotnet build Fujify.Android/Fujify.Android.csproj -c Release -r android-arm64 -p:AndroidPackageFormat=apk` |
+| Android APK | `dotnet build Fujify.Android/Fujify.Android.csproj -c Release -p:AndroidPackageFormat=apk` (multi-ABI arm64+x86_64; do not pass `-r` for emulator builds — an arm64-only APK crashes under x86_64 ARM translation with CoreCLR's missing-AdvSimd abort) |
 | iOS | `dotnet build Fujify.iOS/Fujify.iOS.csproj -f net11.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false` |
 | Workloads | `dotnet workload install android` · `dotnet workload install ios` |
 
@@ -35,12 +35,12 @@ Run desktop via the built `Fujifier` executable (`.vscode/launch.json`). CLI: `F
 - .NET 11 SDK (`11.0.x` per CI); `global.json` pins `11.0.101` with `rollForward=latestPatch`.
 - NuGet central package management (`Directory.Packages.props`); `nuget.config` adds dotnet10 preview feeds. Add versions centrally, not per-project.
 - Rust: recent stable via rustup. `native/*` use edition 2024 (requires ≥1.85); `tools/Raw2Raf` edition 2021. No `rust-toolchain.toml`; CI uses runner default stable. TODO: verify exact MSRV (wgpu 30 / rawler).
-- Mobile: JDK 17, Android SDK/NDK, `cargo-ndk`. TODO: verify cargo-ndk install command. macOS targets: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`; iOS: `aarch64-apple-ios`.
+- Mobile: JDK 21, Android SDK/NDK, `cargo-ndk`. TODO: verify cargo-ndk install command. macOS targets: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`; iOS: `aarch64-apple-ios`.
 
 ## Platform notes
 - Natives live in `Fujify/libs/{RID}`; committed binaries are partial (Windows DLLs + Android `.so` + a `dnglab` CLI for linux-x64/osx-arm64). Linux/macOS FFI `.so`/`.dylib` are CI/script-built — build them with cargo (or install `dnglab`) for non-win-x64 dev.
 - iOS forbids external processes → `dnglab_ffi`/`raw2raf_ffi` are mandatory (no CLI fallback).
-- Android: SAF tree-URI persistence, edge-to-edge insets, Camera2; min SDK 26, target android36.0.
+- Android: SAF tree-URI persistence, edge-to-edge insets, Camera2; min SDK 26, target android37.0.
 - macOS validates Mach-O arch (Intel vs Apple Silicon); Linux runs GUI + headless CLI (auto when no DISPLAY/WAYLAND_DISPLAY).
 
 ## Core conventions

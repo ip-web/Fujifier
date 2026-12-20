@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0-android36.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0-android37.0</TargetFramework>
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <ApplicationId>com.ipweb.fujifier</ApplicationId>
     <ApplicationTitle>Fujifier</ApplicationTitle>
@@ -9,6 +9,11 @@
     <ApplicationVersion>$(AndroidVersionCode)</ApplicationVersion>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <!-- .NET 11 arm64 ReadyToRun bug (dotnet/runtime#137346): a method larger than 1 MB loads its
+         own read-only constants from the wrong bytes. PhotoEditorView.XamlIlPopulate is that large,
+         so R2R crashes the arm64 app at startup ("not a valid value for 'Width'"). Keep R2R off
+         on Android until the fixed runtime is available; CoreCLR JIT runs the same code correctly. -->
+    <PublishReadyToRun>false</PublishReadyToRun>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <AndroidUseFastDeployment>false</AndroidUseFastDeployment>
