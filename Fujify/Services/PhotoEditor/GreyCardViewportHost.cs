@@ -502,7 +502,16 @@ namespace Fujify.Services.PhotoEditor
                 AbiVersion = GreyCardNative.AbiVersion
             };
             int code = GreyCardNative.gc_viewport_memory(viewport, ref memory);
-            return code == GreyCardNative.Ok ? (long)memory.TotalBytes : 0;
+            if (code != GreyCardNative.Ok)
+            {
+                // A version-skewed pairing (an older native library without
+                // this struct's fields) says so here instead of charging zero
+                // silently.
+                Debug.WriteLine(
+                    $"[GreyCardViewportHost] gc_viewport_memory answered {code}; charging 0 bytes.");
+                return 0;
+            }
+            return (long)memory.TotalBytes;
         }
     }
 
@@ -2487,7 +2496,20 @@ namespace Fujify.Services.PhotoEditor
             (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
             e.Calibration.IsNeutral &&
             !e.PointColors.Any(p => !p.IsNeutral) &&
-            FilmIsGpuCompatible(e.Film);
+            FilmIsGpuCompatible(e.Film) &&
+            OpticsAreNeutral(e);
+
+        /// <summary>S41: the optical finish (highlight diffusion, halation,
+        /// bleach bypass, fade) exists in the CPU finish only - the WGSL view
+        /// has no stage for it - so any of it acting keeps the CPU finish.
+        /// The native thresholds are 0.005 on the two glows and 0.001 on
+        /// bleach and fade of the 0..1 values the sliders scale to; anything
+        /// nonzero here is held to act, which is the conservative side.</summary>
+        internal static bool OpticsAreNeutral(RawEditParameters e) =>
+            Math.Abs(e.HighlightDiffusion) < 1e-3f &&
+            Math.Abs(e.Halation) < 1e-3f &&
+            Math.Abs(e.BleachBypass) < 1e-3f &&
+            Math.Abs(e.Fade) < 1e-3f;
 
         /// <summary>Whether the GPU film stage draws this film on the chosen
         /// path: a neutral film needs no stage anywhere, the CPU path never

@@ -1162,13 +1162,21 @@ impl Renderer {
     /// fits ([`reduce`]). The view stays in the picture's own pixels;
     /// 1:1 then shows the reduced picture magnified.
     pub fn upload(&mut self, image: &Halves) {
-        self.put_up(image, None);
+        self.put_up(image, None, None);
+    }
+
+    /// [`Self::upload`] of a picture whose largest admitted channel the
+    /// caller already measured on the full-resolution pixels, before they
+    /// were rounded to the halves: the film's diffusion clamps to it, and a
+    /// reduced upload's halves would understate it.
+    pub fn upload_with_peak(&mut self, image: &Halves, peak: f32) {
+        self.put_up(image, None, Some(peak));
     }
 
     /// [`Self::upload`] of a developed picture the caller shares: one
     /// landing while lent is kept by its handle rather than copied.
     pub fn upload_shared(&mut self, image: &Arc<Halves>) {
-        self.put_up(image, Some(image));
+        self.put_up(image, Some(image), None);
     }
 
     /// Submit what is pending and wait for the device: the uploads'
@@ -1184,7 +1192,7 @@ impl Renderer {
         let _ = crate::lost::poll(&self.device, gpu::PollType::wait_indefinitely());
     }
 
-    fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) {
+    fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>, peak: Option<f32>) {
         self.develop_gen += 1;
         self.redraw = true;
         let full = (image.width, image.height);
@@ -1242,13 +1250,16 @@ impl Renderer {
         });
         // The film diffusion clamps to the picture's peak channel, a
         // whole-frame read: taken once here, with the upload, and carried
-        // in the draw's uniform, so no frame reads the source again for
-        // it. The halves are what the GPU sees, so their peak is the one
-        // the shader's own pixels cannot pass.
-        self.source_peak = halves.chunks_exact(4).fold(0.0f32, |peak, px| {
-            peak.max(greycard_core::image::admit(px[0].to_f32()))
-                .max(greycard_core::image::admit(px[1].to_f32()))
-                .max(greycard_core::image::admit(px[2].to_f32()))
+        // in the draw's uniform, so no frame reads the source again for it.
+        // The caller's is the full-resolution pixels' when it measured them;
+        // otherwise the halves are scanned, which is what the GPU sees (and
+        // understates a reduced upload, which the caller's does not).
+        self.source_peak = peak.unwrap_or_else(|| {
+            halves.chunks_exact(4).fold(0.0f32, |peak, px| {
+                peak.max(greycard_core::image::admit(px[0].to_f32()))
+                    .max(greycard_core::image::admit(px[1].to_f32()))
+                    .max(greycard_core::image::admit(px[2].to_f32()))
+            })
         });
         self.queue.write_texture(
             gpu::TexelCopyTextureInfo {
@@ -1655,7 +1666,10 @@ impl Renderer {
             show_sharpen: false,
             mask_alone: false,
             weigh_by: None,
-            source_turn: 0,
+            // The turn is the shader's read of the texture and the film
+            // waits for it, so it stays in the key: a draw of a turned
+            // source can neither serve nor fill a cache for an unturned one.
+            source_turn: v.source_turn,
             // On the picture as shown the vignette is pass B's alone: it
             // is read above the marker only in the exposure, so a
             // display-place one leaves pass A's color as it was.

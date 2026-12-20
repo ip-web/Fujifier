@@ -603,6 +603,13 @@ impl Renderer {
             // The glow is in the source's own space; a texture standing
             // turned behind it is not there yet, and `fs_main` waits for it.
             self.film.release();
+            // No pass A intermediate is valid across it either: one drawn
+            // with the film cannot be served at another orientation, and
+            // one drawn without it must not be served once the turn is
+            // gone. The pass A key holds the turn now, so this is the
+            // texture side of the same pairing.
+            self.split_key = None;
+            self.split_region = None;
             return;
         }
         let Some(source) = self.source.as_ref().filter(|_| !self.encoded) else {

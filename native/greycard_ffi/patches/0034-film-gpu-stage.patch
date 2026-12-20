@@ -209,7 +209,7 @@ index 0000000..a4193de
 +    return vec4<f32>(g, 1.0);
 +}
 diff --git a/greycard-master/crates/greycard-viewport/src/render/draw.rs b/greycard-master/crates/greycard-viewport/src/render/draw.rs
-index 1fdc970..14cfda1 100644
+index 1fdc970..c6b156e 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/draw.rs
 +++ b/greycard-master/crates/greycard-viewport/src/render/draw.rs
 @@ -212,6 +212,20 @@ struct Params {
@@ -283,24 +283,60 @@ index 1fdc970..14cfda1 100644
          self.set_source_sized(texture, full);
      }
  
-@@ -1204,6 +1240,16 @@ impl Renderer {
+@@ -1126,13 +1162,21 @@ impl Renderer {
+     /// fits ([`reduce`]). The view stays in the picture's own pixels;
+     /// 1:1 then shows the reduced picture magnified.
+     pub fn upload(&mut self, image: &Halves) {
+-        self.put_up(image, None);
++        self.put_up(image, None, None);
++    }
++
++    /// [`Self::upload`] of a picture whose largest admitted channel the
++    /// caller already measured on the full-resolution pixels, before they
++    /// were rounded to the halves: the film's diffusion clamps to it, and a
++    /// reduced upload's halves would understate it.
++    pub fn upload_with_peak(&mut self, image: &Halves, peak: f32) {
++        self.put_up(image, None, Some(peak));
+     }
+ 
+     /// [`Self::upload`] of a developed picture the caller shares: one
+     /// landing while lent is kept by its handle rather than copied.
+     pub fn upload_shared(&mut self, image: &Arc<Halves>) {
+-        self.put_up(image, Some(image));
++        self.put_up(image, Some(image), None);
+     }
+ 
+     /// Submit what is pending and wait for the device: the uploads'
+@@ -1148,7 +1192,7 @@ impl Renderer {
+         let _ = crate::lost::poll(&self.device, gpu::PollType::wait_indefinitely());
+     }
+ 
+-    fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) {
++    fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>, peak: Option<f32>) {
+         self.develop_gen += 1;
+         self.redraw = true;
+         let full = (image.width, image.height);
+@@ -1204,6 +1248,19 @@ impl Renderer {
                  | gpu::TextureUsages::COPY_SRC,
              view_formats: &[],
          });
 +        // The film diffusion clamps to the picture's peak channel, a
 +        // whole-frame read: taken once here, with the upload, and carried
-+        // in the draw's uniform, so no frame reads the source again for
-+        // it. The halves are what the GPU sees, so their peak is the one
-+        // the shader's own pixels cannot pass.
-+        self.source_peak = halves.chunks_exact(4).fold(0.0f32, |peak, px| {
-+            peak.max(greycard_core::image::admit(px[0].to_f32()))
-+                .max(greycard_core::image::admit(px[1].to_f32()))
-+                .max(greycard_core::image::admit(px[2].to_f32()))
++        // in the draw's uniform, so no frame reads the source again for it.
++        // The caller's is the full-resolution pixels' when it measured them;
++        // otherwise the halves are scanned, which is what the GPU sees (and
++        // understates a reduced upload, which the caller's does not).
++        self.source_peak = peak.unwrap_or_else(|| {
++            halves.chunks_exact(4).fold(0.0f32, |peak, px| {
++                peak.max(greycard_core::image::admit(px[0].to_f32()))
++                    .max(greycard_core::image::admit(px[1].to_f32()))
++                    .max(greycard_core::image::admit(px[2].to_f32()))
++            })
 +        });
          self.queue.write_texture(
              gpu::TexelCopyTextureInfo {
                  texture: &texture,
-@@ -1338,6 +1384,9 @@ impl Renderer {
+@@ -1338,6 +1395,9 @@ impl Renderer {
              .create_command_encoder(&gpu::CommandEncoderDescriptor {
                  label: Some("viewport"),
              });
@@ -310,7 +346,19 @@ index 1fdc970..14cfda1 100644
          if let Some(color) = v.peaking {
              // The picture bare, the peaks painted on it, and the
              // overlays over the paint, so neither the clipping paint
-@@ -1662,8 +1711,13 @@ impl Renderer {
+@@ -1606,7 +1666,10 @@ impl Renderer {
+             show_sharpen: false,
+             mask_alone: false,
+             weigh_by: None,
+-            source_turn: 0,
++            // The turn is the shader's read of the texture and the film
++            // waits for it, so it stays in the key: a draw of a turned
++            // source can neither serve nor fill a cache for an unturned one.
++            source_turn: v.source_turn,
+             // On the picture as shown the vignette is pass B's alone: it
+             // is read above the marker only in the exposure, so a
+             // display-place one leaves pass A's color as it was.
+@@ -1662,8 +1725,13 @@ impl Renderer {
          let over = |side: u32| {
              (side / PASS_A_OVERSCAN_DIV).clamp(PASS_A_OVERSCAN_MIN, PASS_A_OVERSCAN_MAX)
          };
@@ -326,7 +374,7 @@ index 1fdc970..14cfda1 100644
          let (sx, sy) = (left.saturating_sub(margin_x), top.saturating_sub(margin_y));
          Some(PassARegion {
              needed: (left, top, right - left, bottom - top),
-@@ -1707,7 +1761,38 @@ impl Renderer {
+@@ -1707,7 +1775,38 @@ impl Renderer {
              // about it: the reaches add.
              pass_b += (v.pixel * 0.5).ceil() as u32;
          }
@@ -366,7 +414,7 @@ index 1fdc970..14cfda1 100644
      }
  
      /// Draw pass A when the develop changed, and hand back the
-@@ -1722,19 +1807,23 @@ impl Renderer {
+@@ -1722,19 +1821,23 @@ impl Renderer {
          let region = self.pass_a_region(v, width, height);
          let shown = region.map_or((0, 0, w, h), |r| r.needed);
          let shaded = region.map_or((0, 0, w, h), |r| r.shaded);
@@ -396,10 +444,10 @@ index 1fdc970..14cfda1 100644
          // one already held is reused when it is the same size: only the
 diff --git a/greycard-master/crates/greycard-viewport/src/render/film.rs b/greycard-master/crates/greycard-viewport/src/render/film.rs
 new file mode 100644
-index 0000000..04d51e0
+index 0000000..3626444
 --- /dev/null
 +++ b/greycard-master/crates/greycard-viewport/src/render/film.rs
-@@ -0,0 +1,702 @@
+@@ -0,0 +1,709 @@
 +//! The linear-light film stage on the GPU: the halation and diffusion
 +//! glows, at half of each side, and the region they are valid over.
 +//! `greycard_render::finish::film_glow` is the reference and
@@ -1005,6 +1053,13 @@ index 0000000..04d51e0
 +            // The glow is in the source's own space; a texture standing
 +            // turned behind it is not there yet, and `fs_main` waits for it.
 +            self.film.release();
++            // No pass A intermediate is valid across it either: one drawn
++            // with the film cannot be served at another orientation, and
++            // one drawn without it must not be served once the turn is
++            // gone. The pass A key holds the turn now, so this is the
++            // texture side of the same pairing.
++            self.split_key = None;
++            self.split_region = None;
 +            return;
 +        }
 +        let Some(source) = self.source.as_ref().filter(|_| !self.encoded) else {

@@ -324,6 +324,81 @@ namespace Fujify.Tests
         }
 
         /// <summary>
+        /// S41: the optical finish has no WGSL stage, so any of it acting keeps
+        /// the CPU finish on every film path - beside a film the GPU could
+        /// draw. Before the film stage a non-neutral film forced the CPU finish
+        /// anyway, so a film plus optics edit never reached the viewport
+        /// missing its optics; now the optics are the reason themselves.
+        /// </summary>
+        [Theory]
+        [InlineData("highlight-diffusion")]
+        [InlineData("halation")]
+        [InlineData("bleach-bypass")]
+        [InlineData("fade")]
+        public void TheOpticalFinish_ShouldKeepTheCpuFinishOnEveryFilmPath(string kind)
+        {
+            void SetOptics(RawEditParameters e)
+            {
+                switch (kind)
+                {
+                    case "highlight-diffusion":
+                        e.HighlightDiffusion = 10f;
+                        break;
+                    case "halation":
+                        e.Halation = 10f;
+                        break;
+                    case "bleach-bypass":
+                        e.BleachBypass = 10f;
+                        break;
+                    case "fade":
+                        e.Fade = 10f;
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(kind));
+                }
+            }
+
+            foreach (string? path in new[] { null, "auto", "gpu", "cpu" })
+            {
+                WithFilmPath(path, () =>
+                {
+                    // A neutral film and no optics: the GPU finish.
+                    var edit = new RawEditParameters();
+                    Assert.True(GreyCardViewportHost.FinishIsGpuCompatible(edit));
+                    SetOptics(edit);
+                    Assert.False(
+                        GreyCardViewportHost.OpticsAreNeutral(edit),
+                        $"{kind}: the optics are read as acting");
+                    Assert.False(
+                        GreyCardViewportHost.FinishIsGpuCompatible(edit),
+                        $"{kind} at {path ?? "unset"}: the optics have no WGSL stage");
+                    // Beside a film the GPU stage could draw, the optics
+                    // still decide.
+                    edit.Film.HalationAmount = 50f;
+                    Assert.False(
+                        GreyCardViewportHost.FinishIsGpuCompatible(edit),
+                        $"{kind} at {path ?? "unset"} with a film: the optics still decide");
+                });
+            }
+        }
+
+        /// <summary>
+        /// The optical finish alone (no film) also keeps the CPU finish: the
+        /// shader has no stage for it, whichever film path is chosen.
+        /// </summary>
+        [Fact]
+        public void TheOpticalFinish_ShouldKeepTheCpuFinishWithoutAFilmToo()
+        {
+            var edit = new RawEditParameters();
+            Assert.True(GreyCardViewportHost.FinishIsGpuCompatible(edit));
+            edit.HighlightDiffusion = 1f;
+            Assert.False(GreyCardViewportHost.FinishIsGpuCompatible(edit));
+            edit.HighlightDiffusion = 0f;
+            edit.Fade = 1f;
+            Assert.False(GreyCardViewportHost.FinishIsGpuCompatible(edit));
+        }
+
+        /// <summary>
         /// The host's route: with the cpu path an acting film is answered by
         /// the CPU finish (no viewport draw, no develop), while the gpu path
         /// keeps the warm source and draws the film frame - the film is

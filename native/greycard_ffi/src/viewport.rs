@@ -915,6 +915,12 @@ pub unsafe extern "C" fn gc_viewport_set_source(
             return crate::GC_ERR_BUFFER_TOO_SMALL;
         }
         let data = unsafe { std::slice::from_raw_parts(rgb, required) }.to_vec();
+        // The film diffusion clamps to the picture's peak channel: measured
+        // here, on the full-resolution f32 pixels, before they are rounded
+        // to the halves the GPU holds (which would understate it).
+        let peak = data
+            .iter()
+            .fold(0.0f32, |peak, v| peak.max(greycard_core::image::admit(*v)));
         let image = match WorkingImage::from_data(d.width as usize, d.height as usize, data) {
             Ok(i) => i,
             Err(e) => {
@@ -923,7 +929,9 @@ pub unsafe extern "C" fn gc_viewport_set_source(
             }
         };
         let viewport = unsafe { &mut *viewport };
-        viewport.renderer.upload(&Halves::from_image(&image, None));
+        viewport
+            .renderer
+            .upload_with_peak(&Halves::from_image(&image, None), peak);
         viewport.source = Some((d.width, d.height));
         viewport.target = (d.width, d.height);
         viewport.zoom = 1.0;
