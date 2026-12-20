@@ -151,10 +151,12 @@ namespace Fujify.Views
 
         /// <summary>Applies the latest target pan to the stage transform and
         /// requests the matching ROI once. Only the refresh tick and EndPan
-        /// call this; a pointer move never applies the matrix on its own.</summary>
-        private void FlushViewportStageTarget()
+        /// call this; a pointer move never applies the matrix on its own.
+        /// <paramref name="force"/> is the pinch-end flush: one last apply and
+        /// notify even when the pump is no longer dirty.</summary>
+        private void FlushViewportStageTarget(bool force = false, bool pinchFlush = false)
         {
-            if (!_viewportStageDirty || _boundVm == null || _viewportHost == null) return;
+            if ((!force && !_viewportStageDirty) || _boundVm == null || _viewportHost == null) return;
             int refW = _boundVm.ReferencePixelWidth;
             int refH = _boundVm.ReferencePixelHeight;
             if (refW <= 0 || refH <= 0 || _appliedScale <= 0) return;
@@ -166,8 +168,30 @@ namespace Fujify.Views
             _panX = ViewportFrameMath.SnapPan(_panX, dpi);
             _panY = ViewportFrameMath.SnapPan(_panY, dpi);
             ClampPan(vpW, vpH, refW, refH, _appliedScale);
-            ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
+            bool pinchActive = pinchFlush || _pinchSession is { IsActive: true };
+            // A pinch changes the scale, so the image-space overlays (crop
+            // grid, mask pins, brush rings) need rebuilding; a pan does not.
+            ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: pinchActive);
             NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+            if (pinchActive && _pinchSession is { HasTarget: true } pinch)
+            {
+                // Keep the view model in step with the pinch so SetViewportRoi
+                // sees IsFitZoom == false and the ROI lane keeps running.
+                // Guarded: this property change must not re-apply the matrix.
+                // Known limitation: ZoomLevel clamps to 0.05..6, so a high-DPI
+                // fit zoom above 6 is mirrored clamped; the stage matrix stays
+                // authoritative for this gesture and a later SyncViewportTransform
+                // may step back to the clamped value.
+                _suppressZoomSync = true;
+                try
+                {
+                    _boundVm.ZoomLevel = pinch.Target.Zoom;
+                }
+                finally
+                {
+                    _suppressZoomSync = false;
+                }
+            }
         }
 
         /// <summary>Updates the pan target without touching the stage matrix.

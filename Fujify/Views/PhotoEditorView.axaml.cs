@@ -77,8 +77,12 @@ namespace Fujify.Views
         private double _appliedScale = 1.0;
         private int _lastRefWidth;
         private int _lastRefHeight;
-        private bool _isPinching;
-        private double _pinchStartDipScale;
+        private readonly ViewportGestureOwner _gestureOwner = new();
+        private readonly Dictionary<int, IPointer> _pinchContacts = new();
+        private ViewportPinchSession? _pinchSession;
+        private bool _suppressZoomSync;
+        private bool _releasingPinchCaptures;
+        private int _remainingContactsAfterPinch;
 
         private Fujify.Controls.TouchSliderScrollGuard? _sliderScrollGuard;
         private readonly System.Collections.Generic.List<(Control Control, double Opacity, bool IsHitTestVisible)> _soloHiddenVisuals = new();
@@ -200,6 +204,9 @@ namespace Fujify.Views
             AddHandler(PointerPressedEvent, InspectorSlider_PointerPressed, RoutingStrategies.Tunnel);
             AddHandler(PointerReleasedEvent, InspectorSlider_PointerReleased, RoutingStrategies.Tunnel);
             AddHandler(PointerCaptureLostEvent, InspectorSlider_PointerCaptureLost, RoutingStrategies.Tunnel);
+            // A modal tool owns the contacts while it drags: the pinch
+            // recognizer must not steal them when a second finger lands.
+            AddHandler(PointerPressedEvent, Viewport_PointerPressedTunnel, RoutingStrategies.Tunnel);
             if (ViewportDiagnostics.Enabled)
             {
                 AttachInputDiagnostics();
@@ -548,6 +555,12 @@ namespace Fujify.Views
                 StopViewDiagnostics();
             }
             _isAltEraseHeld = false;
+            // No contact survives leaving the tree: a stale entry would block
+            // the next gesture.
+            _pinchContacts.Clear();
+            _pinchSession = null;
+            _gestureOwner.Reset();
+            _remainingContactsAfterPinch = 0;
             _boundVm?.SuspendViewportHost("view hidden");
             // V3: the editor is leaving the tree; destroy the viewport
             // device now rather than with the process.
@@ -728,6 +741,9 @@ namespace Fujify.Views
             else if (e.PropertyName is nameof(PhotoEditorViewModel.ZoomLevel)
                 or nameof(PhotoEditorViewModel.IsFitZoom))
             {
+                // The pinch pump applies its own target matrix; the view model
+                // zoom it mirrors must not re-apply the matrix here.
+                if (_suppressZoomSync) return;
                 SyncViewportTransform(anchorToCenterOnZoomChange: true);
                 UpdateCropOverlay();
                 UpdateMaskOverlay();
@@ -822,19 +838,15 @@ namespace Fujify.Views
         /// <summary>
         /// B1-003: 100% zoom means one image pixel per device pixel, so the DIP
         /// transform scale is the user-facing zoom divided by the render scaling.
+        /// The implementation lives in <see cref="ViewportFrameMath"/>; this
+        /// wrapper keeps the existing view-level test oracle.
         /// </summary>
-        internal static double ComputeDipScale(double zoomLevel, double dpiScale)
-        {
-            double scale = double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
-            return zoomLevel / scale;
-        }
+        internal static double ComputeDipScale(double zoomLevel, double dpiScale) =>
+            ViewportFrameMath.ComputeDipScale(zoomLevel, dpiScale);
 
         /// <summary>Inverse of <see cref="ComputeDipScale"/>: DIP scale to user-facing zoom.</summary>
-        internal static double ComputeZoomLevel(double dipScale, double dpiScale)
-        {
-            double scale = double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
-            return dipScale * scale;
-        }
+        internal static double ComputeZoomLevel(double dipScale, double dpiScale) =>
+            ViewportFrameMath.ComputeZoomLevel(dipScale, dpiScale);
 
         /// <summary>
         /// B1-005: PinchEventArgs.Scale is cumulative since the gesture started, so
@@ -855,6 +867,9 @@ namespace Fujify.Views
         private void SyncViewportTransform(bool anchorToCenterOnZoomChange)
         {
             if (_boundVm == null || _viewportHost == null || _previewImage == null || _imageStageCanvas == null) return;
+            // While a pinch runs the pump owns the stage matrix: re-deriving it
+            // from the view model zoom would fight the focal target.
+            if (_pinchSession is { IsActive: true }) return;
             if (!IsEffectivelyVisible || _viewportHost.Bounds.Width <= 1 || _viewportHost.Bounds.Height <= 1) return;
 
             int refW = _boundVm.ReferencePixelWidth;
@@ -1421,36 +1436,183 @@ namespace Fujify.Views
             NotifyViewportRoi(vpW, vpH, refW, refH, clampedScale);
         }
 
+        /// <summary>
+        /// Stage 2: focal pinch. The recognizer's scale is cumulative and its
+        /// capture is never released here. The first event latches the applied
+        /// transform (never the fit flag) and leaves fit mode once; every event
+        /// after that only updates the pump target, so one pinch costs one
+        /// matrix apply and one ROI notify per display tick.
+        /// </summary>
         private void Viewport_Pinch(object? sender, PinchEventArgs e)
         {
             if (_boundVm == null || _viewportHost == null) return;
-            if (!_isPinching)
+            if (IsToolGestureActive)
             {
-                _isPinching = true;
-                // Two contacts end whatever single-pointer gesture was in flight:
-                // a surviving pan origin or mask/crop drag would jump when the
-                // pinch ends and one finger is still down.
-                EndPan(null);
-                _pinchStartDipScale = _appliedScale > 0
-                    ? _appliedScale
-                    : ComputeDipScale(_boundVm.EffectiveZoomScale, GetRenderScaling());
+                // A modal tool owns the contacts; the view must not move.
+                e.Handled = true;
+                return;
             }
-            double dpiScale = GetRenderScaling();
-            double dipScale = ComputePinchDipScale(_pinchStartDipScale, e.Scale);
-            ZoomAtPoint(ComputeZoomLevel(dipScale, dpiScale), e.ScaleOrigin);
+            // A platform pinch (touchpad) has no PointerPressed to clear the
+            // finished session, so a new Pinch starts a fresh gesture itself.
+            if (_pinchSession is { HasEnded: true }) _pinchSession = null;
+            if (_pinchSession == null && !TryBeginPinch())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            if (_pinchSession != null &&
+                _pinchSession.TryApply(e.Scale, e.ScaleOrigin.X, e.ScaleOrigin.Y, out ViewportPinchTarget target))
+            {
+                // The target doubles as the pending view: the pump applies the
+                // matrix and notifies the ROI once per tick.
+                _appliedScale = target.DipScale;
+                _panX = target.PanX;
+                _panY = target.PanY;
+                _viewportStageDirty = true;
+                RequestViewportRefresh();
+            }
             e.Handled = true;
         }
 
+        private bool TryBeginPinch()
+        {
+            if (_boundVm == null || _viewportHost == null || _appliedScale <= 0) return false;
+            int refW = _boundVm.ReferencePixelWidth;
+            int refH = _boundVm.ReferencePixelHeight;
+            if (refW <= 0 || refH <= 0) return false;
+
+            // Two contacts end the single-finger pan. Its capture already
+            // belongs to the recognizer, so the pending pan is flushed without
+            // touching that capture.
+            if (_panGesture.IsPointerDown || _viewportStageDirty)
+            {
+                FlushViewportStageTarget();
+            }
+            _panGesture.Reset();
+            if (_gestureOwner.Kind == ViewportGestureKind.Pan) _gestureOwner.Reset();
+
+            double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
+            double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
+            double dpiScale = GetRenderScaling();
+            // Latch from the APPLIED transform: ZoomLevel/IsFitZoom may still
+            // describe fit mode and would make the first pinch event jump.
+            double startZoom = ComputeZoomLevel(_appliedScale, dpiScale);
+            var session = new ViewportPinchSession();
+            if (!session.TryBegin(startZoom, _panX, _panY, dpiScale, vpW, vpH, refW, refH))
+            {
+                return false;
+            }
+            _pinchSession = session;
+
+            // Leave fit mode exactly once and keep the resulting property
+            // change from re-applying the matrix through SyncViewportTransform.
+            _suppressZoomSync = true;
+            try
+            {
+                _boundVm.SetCustomZoom(startZoom);
+            }
+            finally
+            {
+                _suppressZoomSync = false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Stage 2: PinchEnded fires once per lifted contact (and again during
+        /// capture transfer), so the session makes it idempotent. The first
+        /// end forces one final apply + ROI notify and asks the view model for
+        /// one exact frame through the existing ROI lane.
+        /// </summary>
         private void Viewport_PinchEnded(object? sender, PinchEndedEventArgs e)
         {
-            if (_isPinching)
-            {
-                // PinchEnded fires when either finger lifts. Clear any gesture state
-                // so the remaining contact cannot resume from a stale origin.
-                EndPan(null);
-            }
-            _isPinching = false;
             e.Handled = true;
+            if (_releasingPinchCaptures) return;
+            if (_pinchSession == null)
+            {
+                // Two-finger tap or capture transfer with no armed session:
+                // hand the contacts back without moving the view.
+                _remainingContactsAfterPinch = Math.Max(0, _pinchContacts.Count - 1);
+                ReleasePinchContactCaptures();
+                _pinchContacts.Clear();
+                return;
+            }
+            if (!_pinchSession.TryEnd(out bool needsFinalFlush)) return;
+
+            if (needsFinalFlush)
+            {
+                FlushViewportStageTarget(force: true, pinchFlush: true);
+                _boundVm?.RequestViewportExactFrame();
+            }
+
+            // Hand the remaining contact back to the normal input route so it
+            // can pan again from where it is (no jump).
+            _remainingContactsAfterPinch = Math.Max(0, _pinchContacts.Count - 1);
+            ReleasePinchContactCaptures();
+            _pinchContacts.Clear();
+        }
+
+        /// <summary>Releases the pinch recognizer's hold on the tracked
+        /// contacts. A pointer captured by an element belongs to a pan or tool,
+        /// not to the recognizer, and is left alone. Only ever called after
+        /// the session ended, and guarded so the PinchEnded it raises
+        /// re-entrantly is ignored.</summary>
+        private void ReleasePinchContactCaptures()
+        {
+            if (_releasingPinchCaptures) return;
+            _releasingPinchCaptures = true;
+            try
+            {
+                foreach (IPointer contact in _pinchContacts.Values)
+                {
+                    if (contact.Captured != null) continue;
+                    contact.Capture(null);
+                }
+            }
+            finally
+            {
+                _releasingPinchCaptures = false;
+            }
+        }
+
+        /// <summary>True while a modal tool owns the pointer: its drag must
+        /// survive a second touch untouched.</summary>
+        private bool IsToolGestureActive =>
+            _activeMaskDrag != MaskDragMode.None ||
+            _activeCropHandle != CropDragHandle.None ||
+            _isDraggingSplitWipe ||
+            _isDrawingStraightenLine ||
+            _brushResize != null;
+
+        /// <summary>Tunnel press: a second contact must not reach the pinch
+        /// recognizer while a modal tool is dragging.</summary>
+        private void Viewport_PointerPressedTunnel(object? sender, PointerPressedEventArgs e)
+        {
+            if (e.Pointer.Type is not (PointerType.Touch or PointerType.Pen)) return;
+            if (IsToolGestureActive)
+            {
+                e.PreventGestureRecognition();
+            }
+        }
+
+        private static ViewportContactKind ContactKindOf(IPointer pointer)
+        {
+            if (pointer.Type == PointerType.Touch) return ViewportContactKind.Touch;
+            if (pointer.Type == PointerType.Pen) return ViewportContactKind.Pen;
+            if (pointer.Type == PointerType.Mouse) return ViewportContactKind.Mouse;
+            return ViewportContactKind.None;
+        }
+
+        private void TrackContactPressed(IPointer pointer)
+        {
+            if (!ViewportPanHandoff.IsPinchContact(ContactKindOf(pointer))) return;
+            _pinchContacts[pointer.Id] = pointer;
+        }
+
+        private void TrackContactReleased(IPointer pointer)
+        {
+            _pinchContacts.Remove(pointer.Id);
         }
 
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -1743,13 +1905,30 @@ namespace Fujify.Views
         private void Viewport_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
+            TrackContactPressed(e.Pointer);
+            // The finished session stays until a new contact sequence begins;
+            // any PinchEnded it still raises in between is a no-op.
+            if (_pinchSession is { HasEnded: true }) _pinchSession = null;
             // A pinch owns the contacts: pan, mask, crop and brush handling stay out.
-            if (_isPinching) return;
-            if (TryBeginBrushResize(e)) return;
+            if (_pinchSession is { IsActive: true }) return;
+            // A second contact never starts a second pan or tool. Touch and
+            // pen contacts only: a mouse press must not be blocked by stale
+            // touch bookkeeping.
+            if (ViewportPanHandoff.IsPinchContact(ContactKindOf(e.Pointer)) &&
+                _pinchContacts.Count >= 2)
+            {
+                return;
+            }
+            // Another pointer owns the gesture.
+            if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
+            _remainingContactsAfterPinch = 0;
+            if (TryBeginBrushResize(e))
+            {
+                _gestureOwner.TryClaim(ViewportGestureKind.Tool, e.Pointer.Id);
+                return;
+            }
             var props = e.GetCurrentPoint(_viewportHost).Properties;
             if (!props.IsLeftButtonPressed) return;
-            // A second contact must not steal the active pan (or restart its origin).
-            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
 
             Point vpPos = e.GetPosition(_viewportHost);
 
@@ -1759,6 +1938,7 @@ namespace Fujify.Views
                 if (Math.Abs(vpPos.X - splitX) <= 14.0)
                 {
                     _isDraggingSplitWipe = true;
+                    _gestureOwner.TryClaim(ViewportGestureKind.Tool, e.Pointer.Id);
                     e.Pointer.Capture(_viewportHost);
                     SetViewportCursor(GetStandardCursor(StandardCursorType.SizeWestEast));
                     e.Handled = true;
@@ -1779,7 +1959,14 @@ namespace Fujify.Views
                 }
             }
 
-            if (TryHandleMaskPointerPressed(e, vpPos)) return;
+            if (TryHandleMaskPointerPressed(e, vpPos))
+            {
+                if (_activeMaskDrag != MaskDragMode.None)
+                {
+                    _gestureOwner.TryClaim(ViewportGestureKind.Tool, e.Pointer.Id);
+                }
+                return;
+            }
 
             if (_boundVm.IsCropMode && _appliedScale > 0)
             {
@@ -1789,6 +1976,7 @@ namespace Fujify.Views
                 if (_boundVm.IsStraightenLineToolActive && refW > 0 && refH > 0)
                 {
                     _isDrawingStraightenLine = true;
+                    _gestureOwner.TryClaim(ViewportGestureKind.Tool, e.Pointer.Id);
                     _drawLineStartImg = imgPt;
                     if (_cropStraightenLine != null)
                     {
@@ -1808,6 +1996,7 @@ namespace Fujify.Views
                 if (hit != CropDragHandle.None)
                 {
                     _activeCropHandle = hit;
+                    _gestureOwner.TryClaim(ViewportGestureKind.Tool, e.Pointer.Id);
                     _cropDragStartImg = imgPt;
                     _cropStartL = _boundVm.CropLeft;
                     _cropStartT = _boundVm.CropTop;
@@ -1835,6 +2024,7 @@ namespace Fujify.Views
             }
 
             if (!_panGesture.TryBegin(e.Pointer.Id, vpPos, _panX, _panY)) return;
+            _gestureOwner.TryClaim(ViewportGestureKind.Pan, e.Pointer.Id);
             RequestViewportRefresh();
             // Capture on press, before the three-pixel drag threshold, so a short
             // press released outside the viewport still delivers its release here.
@@ -1844,7 +2034,21 @@ namespace Fujify.Views
         private void Viewport_PointerMoved(object? sender, PointerEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null) return;
-            if (_isPinching) return;
+            if (_pinchSession is { IsActive: true }) return;
+            if (_remainingContactsAfterPinch > 0)
+            {
+                ViewportPanHandoffDecision handoff = ViewportPanHandoff.Decide(
+                    new ViewportPanHandoffInput(
+                        _remainingContactsAfterPinch,
+                        ContactKindOf(e.Pointer),
+                        _gestureOwner.IsOwned,
+                        _panGesture.IsPointerDown,
+                        _pinchSession is { IsActive: true }));
+                if (handoff.ClearHandoff) _remainingContactsAfterPinch = 0;
+                if (handoff.StartPan) TryRearmPanAfterPinch(e);
+            }
+            // Only the owning pointer may move its gesture.
+            if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
 
             if (_panGesture.IsPointerDown)
             {
@@ -2092,15 +2296,38 @@ namespace Fujify.Views
             e.Handled = true;
         }
 
+        /// <summary>After a pinch one contact can remain down. Its capture was
+        /// handed back, so the first move re-arms pan from the current point
+        /// and the current pan: the view never jumps.</summary>
+        private void TryRearmPanAfterPinch(PointerEventArgs e)
+        {
+            if (_viewportHost == null) return;
+            Point current = e.GetPosition(_viewportHost);
+            if (!_gestureOwner.TryClaim(ViewportGestureKind.Pan, e.Pointer.Id)) return;
+            if (!_panGesture.TryBegin(e.Pointer.Id, current, _panX, _panY))
+            {
+                _gestureOwner.TryRelease(e.Pointer.Id);
+                return;
+            }
+            e.Pointer.Capture(_viewportHost);
+            RequestViewportRefresh();
+        }
+
         private void Viewport_PointerReleased(object? sender, PointerReleasedEventArgs e)
         {
-            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
+            // Contact bookkeeping runs even when another pointer owns the
+            // gesture: a second finger lifting must not leave a stale contact.
+            TrackContactReleased(e.Pointer);
+            if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
+            // A pending post-pinch handoff is not cancelled here: the remaining
+            // contact's next move consumes it (no jump), and a new press or a
+            // non-contact move clears it.
             EndPan(e.Pointer);
         }
 
         private void Viewport_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
         {
-            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
+            if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
             EndPan(e.Pointer);
         }
 
@@ -2118,7 +2345,8 @@ namespace Fujify.Views
             if (_brushResize != null)
             {
                 _brushResize = null;
-                pointer?.Capture(null);
+                ReleaseViewportCapture(pointer);
+                ReleaseGestureOwner(pointer);
                 SetViewportCursor(Cursor.Default);
                 UpdateBrushCursorVisual();
                 UpdateHealCursorVisual();
@@ -2127,7 +2355,8 @@ namespace Fujify.Views
             if (_isDraggingSplitWipe)
             {
                 _isDraggingSplitWipe = false;
-                pointer?.Capture(null);
+                ReleaseViewportCapture(pointer);
+                ReleaseGestureOwner(pointer);
                 SetViewportCursor(Cursor.Default);
                 return;
             }
@@ -2149,7 +2378,8 @@ namespace Fujify.Views
                 {
                     _cropStraightenLine.IsVisible = false;
                 }
-                pointer?.Capture(null);
+                ReleaseViewportCapture(pointer);
+                ReleaseGestureOwner(pointer);
                 SetViewportCursor(Cursor.Default);
                 return;
             }
@@ -2157,6 +2387,7 @@ namespace Fujify.Views
             if (TryEndMaskDrag(pointer))
             {
                 _panGesture.Reset();
+                ReleaseGestureOwner(pointer);
                 return;
             }
             var finishedHandle = _activeCropHandle;
@@ -2167,12 +2398,13 @@ namespace Fujify.Views
                 FlushViewportStageTarget();
             }
             _panGesture.Reset();
+            ReleaseGestureOwner(pointer);
             if (wasActive) RequestViewportRefresh();
             _activeCropHandle = CropDragHandle.None;
             SetViewportCursor(Cursor.Default);
             if (wasActive && pointer != null)
             {
-                pointer.Capture(null);
+                ReleaseViewportCapture(pointer);
             }
             if (finishedHandle == CropDragHandle.Rotate)
             {
@@ -2184,6 +2416,26 @@ namespace Fujify.Views
             {
                 _boundVm?.CommitCropInteraction();
             }
+        }
+
+        /// <summary>
+        /// Releases element capture only when the viewport holds it. During a
+        /// pinch the recognizer owns the pointer, and calling Capture(null)
+        /// would tear its contacts down (ending the gesture).
+        /// </summary>
+        private void ReleaseViewportCapture(IPointer? pointer)
+        {
+            if (pointer == null || _viewportHost == null) return;
+            if (ReferenceEquals(pointer.Captured, _viewportHost))
+            {
+                pointer.Capture(null);
+            }
+        }
+
+        private void ReleaseGestureOwner(IPointer? pointer)
+        {
+            if (pointer == null) _gestureOwner.Reset();
+            else _gestureOwner.TryRelease(pointer.Id);
         }
 
         private void Viewport_DoubleTapped(object? sender, TappedEventArgs e)

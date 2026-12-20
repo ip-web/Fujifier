@@ -1215,6 +1215,18 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Stage 2: one exact-view ROI refresh after a pinch ends. The pinch
+        /// already notified its final ROI through <see cref="SetViewportRoi"/>;
+        /// this kicks the trailing exact frame through the same
+        /// one-in-flight/latest-wins lane.
+        /// </summary>
+        internal void RequestViewportExactFrame()
+        {
+            if (IsFitZoom || IsCropMode) return;
+            ScheduleZoomedRegionRefreshIfNeeded();
+        }
+
         public void SetViewportPhysicalSize(int widthPx, int heightPx)
         {
             int w = Math.Max(100, widthPx);
