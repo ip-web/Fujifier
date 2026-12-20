@@ -94,6 +94,58 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void Snapshot_ShouldPreferTheProcessAvailableFigure()
+        {
+            const long process = 3L * 1024 * 1024 * 1024;
+            ViewportMemorySnapshot snapshot = IosMemory.Snapshot(
+                process, 8L * 1024 * 1024 * 1024);
+
+            Assert.Equal("os-proc-available", snapshot.Source);
+            Assert.Equal(process, snapshot.SystemAvailableBytes);
+            Assert.Equal(0, snapshot.GpuBudgetBytes);
+            Assert.Equal(0, snapshot.GpuUsedBytes);
+            Assert.False(snapshot.HasGpuBudget);
+            Assert.True(snapshot.HasSystemAvailable);
+        }
+
+        [Fact]
+        public void Snapshot_ShouldFallBackToTheSystemFigureWhenTheProcessQueryIsZero()
+        {
+            const long system = 8L * 1024 * 1024 * 1024;
+            ViewportMemorySnapshot snapshot = IosMemory.Snapshot(0, system);
+
+            Assert.Equal("system", snapshot.Source);
+            Assert.Equal(system, snapshot.SystemAvailableBytes);
+            Assert.False(snapshot.HasGpuBudget);
+        }
+
+        [Fact]
+        public void Snapshot_ShouldStaySystemWhenBothFiguresAreUnknown()
+        {
+            ViewportMemorySnapshot snapshot = IosMemory.Snapshot(0, 0);
+
+            Assert.Equal("system", snapshot.Source);
+            Assert.Equal(0, snapshot.SystemAvailableBytes);
+            Assert.False(snapshot.HasGpuBudget);
+            Assert.False(snapshot.HasSystemAvailable);
+        }
+
+        [Theory]
+        [InlineData(-1)]
+        [InlineData(long.MinValue)]
+        public void Snapshot_ShouldNeverTreatANonPositiveProcessFigureAsAvailable(
+            long processAvailable)
+        {
+            // A negative native answer is "unknown" like 0: the GC figure
+            // is reported as system, never as a negative process headroom.
+            ViewportMemorySnapshot snapshot = IosMemory.Snapshot(processAvailable, 4096);
+
+            Assert.Equal("system", snapshot.Source);
+            Assert.Equal(4096, snapshot.SystemAvailableBytes);
+            Assert.True(snapshot.SystemAvailableBytes > 0);
+        }
+
+        [Fact]
         public void AvailableBytes_ShouldBeZeroOnWindowsWithoutTheNativeQuery()
         {
             if (!TestRequirements.Platform(
