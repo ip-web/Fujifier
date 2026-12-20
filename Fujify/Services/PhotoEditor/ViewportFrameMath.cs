@@ -112,10 +112,61 @@ namespace Fujify.Services.PhotoEditor
         int ShiftDeviceX,
         int ShiftDeviceY);
 
+    /// <summary>One focal pinch update. <see cref="StartZoom"/>,
+    /// <see cref="StartPanX"/> and <see cref="StartPanY"/> are latched from the
+    /// applied stage transform when the gesture begins (never from the view
+    /// model's fit flag), <see cref="CumulativeScale"/> is Avalonia's cumulative
+    /// pinch scale and <see cref="OriginX"/>/<see cref="OriginY"/> are the
+    /// focal point in viewport DIPs.</summary>
+    internal readonly record struct FocalPinchInput(
+        double StartZoom,
+        double StartPanX,
+        double StartPanY,
+        double CumulativeScale,
+        double OriginX,
+        double OriginY,
+        double ViewportWidthDip,
+        double ViewportHeightDip,
+        int ReferenceWidth,
+        int ReferenceHeight,
+        double DpiScale);
+
+    /// <summary>The clamped, device-snapped view a focal pinch asks for.
+    /// <see cref="Zoom"/> is user-facing (100 % = one image pixel per device
+    /// pixel), <see cref="DipScale"/> is the stage matrix scale.</summary>
+    internal readonly record struct FocalPinchResult(
+        double Zoom,
+        double DipScale,
+        double PanX,
+        double PanY,
+        bool AtMinZoom,
+        bool AtMaxZoom);
+
     /// <summary>Pure viewport view/transform arithmetic shared by the view,
     /// the view model and the headless tests.</summary>
     internal static class ViewportFrameMath
     {
+        /// <summary>Nominal user zoom range. A pinch that starts outside it
+        /// keeps its own bound so its first event is still identity.</summary>
+        public const double MinUserZoom = 0.05;
+        public const double MaxUserZoom = 6.0;
+
+        /// <summary>Viewport DPI scale, or 1.0 when the value is unusable
+        /// (non-finite or at most 0.1).</summary>
+        public static double NormalizeDpiScale(double dpiScale) =>
+            double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
+
+        /// <summary>B1-003: 100 % zoom means one image pixel per device pixel,
+        /// so the DIP transform scale is the user-facing zoom divided by the
+        /// render scaling.</summary>
+        public static double ComputeDipScale(double zoomLevel, double dpiScale) =>
+            zoomLevel / NormalizeDpiScale(dpiScale);
+
+        /// <summary>Inverse of <see cref="ComputeDipScale"/>: DIP scale to
+        /// user-facing zoom.</summary>
+        public static double ComputeZoomLevel(double dipScale, double dpiScale) =>
+            dipScale * NormalizeDpiScale(dpiScale);
+
         /// <summary>Rounds a DIP offset to the nearest whole device pixel using
         /// the same away-from-zero rule as the viewport ROI rounding.</summary>
         public static double SnapToDevicePixels(double dip, double dpiScale)
@@ -164,6 +215,72 @@ namespace Fujify.Services.PhotoEditor
 
             if (scaledH <= vpH) panY = (vpH - scaledH) * 0.5;
             else panY = Math.Clamp(panY, vpH - scaledH, 0.0);
+        }
+
+        /// <summary>
+        /// Focal pinch: keeps the image point under the focal origin fixed
+        /// while scaling, clamps the user zoom to
+        /// <see cref="MinUserZoom"/>..<see cref="MaxUserZoom"/> (one-way when
+        /// the gesture starts outside that range), clamps the origin to the
+        /// viewport, snaps the pan to whole device pixels and clamps the pan to
+        /// the image edges.
+        /// </summary>
+        public static bool TryComputeFocalPinch(
+            in FocalPinchInput input, out FocalPinchResult result)
+        {
+            result = default;
+            if (!double.IsFinite(input.StartZoom) || input.StartZoom <= 0) return false;
+            if (!double.IsFinite(input.CumulativeScale) || input.CumulativeScale <= 0) return false;
+            if (!double.IsFinite(input.StartPanX) || !double.IsFinite(input.StartPanY)) return false;
+            if (!double.IsFinite(input.OriginX) || !double.IsFinite(input.OriginY)) return false;
+            if (!double.IsFinite(input.ViewportWidthDip) || input.ViewportWidthDip <= 0 ||
+                !double.IsFinite(input.ViewportHeightDip) || input.ViewportHeightDip <= 0)
+            {
+                return false;
+            }
+            if (input.ReferenceWidth <= 0 || input.ReferenceHeight <= 0) return false;
+
+            double dpi = NormalizeDpiScale(input.DpiScale);
+            double startDip = ComputeDipScale(input.StartZoom, dpi);
+
+            // One-way clamp: the nominal range applies, but a gesture that
+            // starts outside it keeps its own bound, so cumulative 1 is the
+            // identity instead of a jump (a large fit zoom at high DPI).
+            double minZoom = Math.Min(MinUserZoom, input.StartZoom);
+            double maxZoom = Math.Max(MaxUserZoom, input.StartZoom);
+            double zoom = Math.Clamp(input.StartZoom * input.CumulativeScale, minZoom, maxZoom);
+            double dipScale = ComputeDipScale(zoom, dpi);
+
+            double originX = Math.Clamp(input.OriginX, 0.0, input.ViewportWidthDip);
+            double originY = Math.Clamp(input.OriginY, 0.0, input.ViewportHeightDip);
+            double ratio = dipScale / startDip;
+            // A no-scale-change event keeps the exact start pan: the focal
+            // formula would introduce rounding even at ratio 1.
+            double panX = ratio == 1.0 ? input.StartPanX : originX - (originX - input.StartPanX) * ratio;
+            double panY = ratio == 1.0 ? input.StartPanY : originY - (originY - input.StartPanY) * ratio;
+
+            ClampPanOffset(
+                input.ViewportWidthDip, input.ViewportHeightDip,
+                input.ReferenceWidth, input.ReferenceHeight, dipScale,
+                ref panX, ref panY);
+            // An event that does not change the scale (the first event of a
+            // gesture, or one pinned by the clamp) must not move the view at
+            // all, not even by the sub-device-pixel snap.
+            if (ratio != 1.0)
+            {
+                panX = SnapPan(panX, dpi);
+                panY = SnapPan(panY, dpi);
+                ClampPanOffset(
+                    input.ViewportWidthDip, input.ViewportHeightDip,
+                    input.ReferenceWidth, input.ReferenceHeight, dipScale,
+                    ref panX, ref panY);
+            }
+
+            result = new FocalPinchResult(
+                zoom, dipScale, panX, panY,
+                AtMinZoom: zoom <= minZoom + 1e-9,
+                AtMaxZoom: zoom >= maxZoom - 1e-9);
+            return true;
         }
 
         public static ViewportViewDelta Between(

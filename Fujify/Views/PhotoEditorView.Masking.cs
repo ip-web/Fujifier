@@ -670,7 +670,7 @@ namespace Fujify.Views
             _activeBrushStroke = null;
             _activeSpot = null;
             _pendingSpotSourcePt = null;
-            if (pointer != null) pointer.Capture(null);
+            ReleaseViewportCapture(pointer);
             SetViewportCursor(Cursor.Default);
 
             if (finishedDrag == MaskDragMode.RedEyeDrag && _boundVm != null)

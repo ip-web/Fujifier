@@ -576,5 +576,266 @@ namespace Fujify.Tests
             Assert.Equal(480, fitOverFit.Height);
             Assert.Equal(0.0, fitOverFit.ShiftSourceX);
         }
+
+        // ---- DIP scale / user zoom -----------------------------------------
+
+        [Fact]
+        public void ComputeDipScale_IsTheUserZoomPerRenderScaling_AndNormalizesBadDpi()
+        {
+            Assert.Equal(1.0, ViewportFrameMath.ComputeDipScale(1.0, 1.0), 12);
+            Assert.Equal(0.5, ViewportFrameMath.ComputeDipScale(1.0, 2.0), 12);
+            Assert.Equal(2.0, ViewportFrameMath.ComputeDipScale(1.0, 0.5), 12);
+            Assert.Equal(1.0, ViewportFrameMath.ComputeDipScale(2.0, 2.0), 12);
+
+            foreach (double bad in new[] { double.NaN, double.PositiveInfinity, 0.0, 0.1, -1.0 })
+            {
+                Assert.Equal(1.0, ViewportFrameMath.NormalizeDpiScale(bad));
+                Assert.Equal(1.25, ViewportFrameMath.ComputeDipScale(1.25, bad), 12);
+                Assert.Equal(1.25, ViewportFrameMath.ComputeZoomLevel(1.25, bad), 12);
+            }
+
+            Assert.Equal(2.0, ViewportFrameMath.NormalizeDpiScale(2.0));
+            Assert.Equal(2.0, ViewportFrameMath.ComputeZoomLevel(1.0, 2.0), 12);
+
+            foreach (double dpi in new[] { 0.75, 1.0, 1.5, 2.0, 3.0 })
+            {
+                foreach (double zoom in new[] { 0.05, 0.5, 1.0, 2.45, 6.0 })
+                {
+                    Assert.Equal(
+                        zoom,
+                        ViewportFrameMath.ComputeZoomLevel(
+                            ViewportFrameMath.ComputeDipScale(zoom, dpi), dpi),
+                        12);
+                }
+            }
+        }
+
+        // ---- focal pinch ----------------------------------------------------
+
+        private static FocalPinchInput Pinch(
+            double startZoom = 1.0, double startPanX = 0.0, double startPanY = 0.0,
+            double cumulativeScale = 1.0, double originX = 500.0, double originY = 400.0,
+            double vpW = 1000.0, double vpH = 800.0,
+            int refW = 2000, int refH = 1000, double dpi = 1.0) =>
+            new(startZoom, startPanX, startPanY, cumulativeScale, originX, originY,
+                vpW, vpH, refW, refH, dpi);
+
+        [Fact]
+        public void TryComputeFocalPinch_ZoomsInAroundTheOrigin_KeepingItsImagePointFixed()
+        {
+            var input = Pinch(startZoom: 1.0, startPanX: -100.0, startPanY: -50.0,
+                cumulativeScale: 2.0, originX: 400.0, originY: 300.0);
+
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(input, out FocalPinchResult r));
+
+            Assert.Equal(2.0, r.Zoom, 12);
+            Assert.Equal(2.0, r.DipScale, 12);
+            Assert.Equal(-600.0, r.PanX, 12);
+            Assert.Equal(-400.0, r.PanY, 12);
+            Assert.False(r.AtMinZoom);
+            Assert.False(r.AtMaxZoom);
+
+            // The source point under the focal origin does not move.
+            Assert.Equal(
+                (input.OriginX - input.StartPanX) / ViewportFrameMath.ComputeDipScale(input.StartZoom, input.DpiScale),
+                (input.OriginX - r.PanX) / r.DipScale, 12);
+            Assert.Equal(
+                (input.OriginY - input.StartPanY) / ViewportFrameMath.ComputeDipScale(input.StartZoom, input.DpiScale),
+                (input.OriginY - r.PanY) / r.DipScale, 12);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_ZoomsOut_InUserSpace_AtHighDpi()
+        {
+            // 2x user zoom at DPI 2 = 1.0 DIP scale; half a pinch = 0.5 DIP.
+            var input = Pinch(startZoom: 2.0, startPanX: -600.0, startPanY: -400.0,
+                cumulativeScale: 0.5, originX: 200.0, originY: 160.0,
+                refW: 4000, refH: 2000, dpi: 2.0);
+
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(input, out FocalPinchResult r));
+
+            Assert.Equal(1.0, r.Zoom, 12);
+            Assert.Equal(0.5, r.DipScale, 12);
+            Assert.Equal(-200.0, r.PanX, 12);
+            Assert.Equal(-120.0, r.PanY, 12);
+            Assert.Equal((200.0 - (-600.0)) / 1.0, (200.0 - r.PanX) / r.DipScale, 12);
+            Assert.Equal((160.0 - (-400.0)) / 1.0, (160.0 - r.PanY) / r.DipScale, 12);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_ClampsTheUserZoomToTheNominalRange()
+        {
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                Pinch(cumulativeScale: 100.0), out FocalPinchResult max));
+            Assert.Equal(6.0, max.Zoom, 12);
+            Assert.Equal(6.0, max.DipScale, 12);
+            Assert.True(max.AtMaxZoom);
+            Assert.False(max.AtMinZoom);
+
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                Pinch(cumulativeScale: 0.0001), out FocalPinchResult min));
+            Assert.Equal(0.05, min.Zoom, 12);
+            Assert.Equal(0.05, min.DipScale, 12);
+            Assert.True(min.AtMinZoom);
+            Assert.False(min.AtMaxZoom);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_OneWayClamp_KeepsTheFirstEventIdentityOutsideTheRange()
+        {
+            // A large fit zoom at high DPI: the first event must not jump.
+            var above = Pinch(startZoom: 8.0, startPanX: 0.0, startPanY: 0.0, cumulativeScale: 1.0);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(above, out FocalPinchResult identity));
+            Assert.Equal(8.0, identity.Zoom, 12);
+            Assert.Equal(0.0, identity.PanX, 12);
+            Assert.Equal(0.0, identity.PanY, 12);
+            Assert.True(identity.AtMaxZoom);
+
+            // Moving further out is clamped, moving back in is allowed.
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                above with { CumulativeScale = 1.5 }, out FocalPinchResult furtherOut));
+            Assert.Equal(8.0, furtherOut.Zoom, 12);
+            // A clamped event does not re-snap the pan either.
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                above with { StartPanX = -0.3, StartPanY = -0.7, CumulativeScale = 2.0, DpiScale = 2.0 },
+                out FocalPinchResult pinned));
+            Assert.Equal(-0.3, pinned.PanX);
+            Assert.Equal(-0.7, pinned.PanY);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                above with { CumulativeScale = 0.5 }, out FocalPinchResult backIn));
+            Assert.Equal(4.0, backIn.Zoom, 12);
+            Assert.False(backIn.AtMaxZoom);
+
+            // Below the range the same rule applies in the other direction.
+            var below = Pinch(startZoom: 0.02, startPanX: 480.0, startPanY: 390.0, cumulativeScale: 1.0);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(below, out FocalPinchResult small));
+            Assert.Equal(0.02, small.Zoom, 12);
+            Assert.Equal(480.0, small.PanX, 12);
+            Assert.True(small.AtMinZoom);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                below with { CumulativeScale = 2.0 }, out FocalPinchResult growing));
+            Assert.Equal(0.04, growing.Zoom, 12);
+            Assert.False(growing.AtMinZoom);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_FitToCustom_FirstEventIsIdentity_WithoutASnapJump()
+        {
+            // Fit at DPI 2: 2.45 DIP scale, centred pan.
+            double fitZoom = 4.9;
+            double fitPanX = (1000.0 - 2000 * 2.45) * 0.5;
+            double fitPanY = (800.0 - 1000 * 2.45) * 0.5;
+            var input = Pinch(startZoom: fitZoom, startPanX: fitPanX, startPanY: fitPanY,
+                cumulativeScale: 1.0, originX: 321.5, originY: 654.25,
+                refW: 2000, refH: 1000, dpi: 2.0);
+
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(input, out FocalPinchResult r));
+
+            Assert.Equal(fitZoom, r.Zoom, 12);
+            Assert.Equal(2.45, r.DipScale, 12);
+            // Identity is exact even though the fit pan is not device-aligned.
+            Assert.Equal(fitPanX, r.PanX);
+            Assert.Equal(fitPanY, r.PanY);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_ClampsTheOriginToTheViewport()
+        {
+            var input = Pinch(startPanX: -100.0, startPanY: -100.0,
+                cumulativeScale: 2.0, originX: -50.0, originY: 900.0);
+
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(input, out FocalPinchResult r));
+
+            Assert.Equal(-200.0, r.PanX, 12);
+            Assert.Equal(-1000.0, r.PanY, 12);
+            // The clamped origin (0, 800) keeps its image point fixed.
+            Assert.Equal((0.0 - input.StartPanX) / 1.0, (0.0 - r.PanX) / r.DipScale, 12);
+            Assert.Equal((800.0 - input.StartPanY) / 1.0, (800.0 - r.PanY) / r.DipScale, 12);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_SnapsToDevicePixels_Idempotently_AtFractionalDpi()
+        {
+            const double dpi = 1.5;
+            var input = Pinch(startPanX: -111.1, startPanY: -77.7, cumulativeScale: 1.37,
+                originX: 333.3, originY: 222.2, refW: 4000, refH: 3000, dpi: dpi);
+
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(input, out FocalPinchResult r));
+
+            Assert.Equal(Math.Round(r.PanX * dpi, MidpointRounding.AwayFromZero) / dpi, r.PanX, 12);
+            Assert.Equal(Math.Round(r.PanY * dpi, MidpointRounding.AwayFromZero) / dpi, r.PanY, 12);
+            Assert.Equal(ViewportFrameMath.SnapPan(r.PanX, dpi), r.PanX, 12);
+            Assert.Equal(ViewportFrameMath.SnapPan(r.PanY, dpi), r.PanY, 12);
+
+            // Feeding the snapped result back is a fixed point.
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                input with { StartZoom = r.Zoom, StartPanX = r.PanX, StartPanY = r.PanY, CumulativeScale = 1.0 },
+                out FocalPinchResult again));
+            Assert.Equal(r.PanX, again.PanX, 12);
+            Assert.Equal(r.PanY, again.PanY, 12);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_SnapsHalfDevicePixels_AwayFromZero()
+        {
+            // -0.375 DIP at DPI 2 = -0.75 device pixels -> -1 -> -0.5 DIP.
+            var half = Pinch(startPanX: -0.25, startPanY: -0.25, cumulativeScale: 1.5,
+                originX: 0.0, originY: 0.0, refW: 4000, refH: 3000, dpi: 2.0);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(half, out FocalPinchResult r));
+            Assert.Equal(-0.5, r.PanX, 12);
+            Assert.Equal(-0.5, r.PanY, 12);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_ClampsThePanAfterSnapping()
+        {
+            // The snapped pan would be 1.5 DIP past the left edge; the clamp
+            // runs again and pins it to zero.
+            var input = Pinch(startPanX: 1.0, startPanY: 0.0, cumulativeScale: 2.0,
+                originX: 0.3, originY: 400.0, refW: 4000, refH: 3000, dpi: 2.0);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(input, out FocalPinchResult r));
+            Assert.Equal(0.0, r.PanX, 12);
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_NormalizesADegenerateDpi()
+        {
+            var baseline = Pinch(startPanX: -100.0, startPanY: -50.0, cumulativeScale: 1.3);
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(baseline, out FocalPinchResult expected));
+            foreach (double bad in new[] { double.NaN, double.PositiveInfinity, 0.0, 0.1, -2.0 })
+            {
+                Assert.True(ViewportFrameMath.TryComputeFocalPinch(
+                    baseline with { DpiScale = bad }, out FocalPinchResult actual));
+                Assert.Equal(expected.Zoom, actual.Zoom, 12);
+                Assert.Equal(expected.DipScale, actual.DipScale, 12);
+                Assert.Equal(expected.PanX, actual.PanX, 12);
+                Assert.Equal(expected.PanY, actual.PanY, 12);
+            }
+        }
+
+        [Fact]
+        public void TryComputeFocalPinch_RejectsDegenerateInputs()
+        {
+            FocalPinchInput valid = Pinch();
+            Assert.True(ViewportFrameMath.TryComputeFocalPinch(valid, out _));
+
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { StartZoom = 0.0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { StartZoom = -1.0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { StartZoom = double.NaN }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { StartZoom = double.PositiveInfinity }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { CumulativeScale = 0.0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { CumulativeScale = -1.0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { CumulativeScale = double.NaN }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { CumulativeScale = double.PositiveInfinity }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { StartPanX = double.NaN }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { StartPanY = double.NegativeInfinity }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { OriginX = double.NaN }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { OriginY = double.PositiveInfinity }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { ViewportWidthDip = 0.0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { ViewportHeightDip = -5.0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { ViewportWidthDip = double.NaN }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { ReferenceWidth = 0 }, out _));
+            Assert.False(ViewportFrameMath.TryComputeFocalPinch(valid with { ReferenceHeight = -1 }, out _));
+        }
     }
 }
