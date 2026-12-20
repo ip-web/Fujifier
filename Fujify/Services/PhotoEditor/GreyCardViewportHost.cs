@@ -136,6 +136,66 @@ namespace Fujify.Services.PhotoEditor
         }
     }
 
+    /// <summary>Which path draws the film effects: the CPU finish (the
+    /// reference implementation), the GPU viewport stage, or auto, which
+    /// takes the GPU where that stage covers the effect and the CPU finish
+    /// otherwise. Set by the internal <c>FUJIFY_VIEWPORT_FILM</c>
+    /// environment variable for the tests; there is no user-facing
+    /// setting.</summary>
+    internal enum ViewportFilmPreference
+    {
+        Auto,
+        Gpu,
+        Cpu
+    }
+
+    /// <summary>The film stage's path choice, resolved from
+    /// <c>FUJIFY_VIEWPORT_FILM</c> as <see cref="ViewportHostOptions"/>
+    /// resolves the viewport's own.</summary>
+    internal static class ViewportFilmPath
+    {
+        public const string EnvironmentVariable = "FUJIFY_VIEWPORT_FILM";
+
+        private static int _invalidEnvironmentLogged;
+
+        /// <summary>The environment's choice, read on every call so a test
+        /// process can set it before it renders; auto when unset.</summary>
+        public static ViewportFilmPreference Current =>
+            Resolve(Environment.GetEnvironmentVariable(EnvironmentVariable));
+
+        /// <summary>Only the documented values are accepted; an unknown one
+        /// is ignored rather than forcing a path.</summary>
+        internal static ViewportFilmPreference Resolve(string? requested)
+        {
+            if (string.IsNullOrWhiteSpace(requested))
+            {
+                return ViewportFilmPreference.Auto;
+            }
+            string value = requested.Trim();
+            if (value.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            {
+                return ViewportFilmPreference.Auto;
+            }
+            if (value.Equals("gpu", StringComparison.OrdinalIgnoreCase))
+            {
+                return ViewportFilmPreference.Gpu;
+            }
+            if (value.Equals("cpu", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("0", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("false", StringComparison.OrdinalIgnoreCase))
+            {
+                return ViewportFilmPreference.Cpu;
+            }
+            if (Interlocked.Exchange(ref _invalidEnvironmentLogged, 1) == 0)
+            {
+                Debug.WriteLine(
+                    $"[GreyCardViewportHost] Ignoring invalid {EnvironmentVariable}='{requested}'.");
+            }
+            return ViewportFilmPreference.Auto;
+        }
+    }
+
     /// <summary>Session-scoped viewport safety net. A device lost, a
     /// readback timeout or a create failure on three different images
     /// disables the host for the rest of the session. The per-image latch
@@ -228,8 +288,8 @@ namespace Fujify.Services.PhotoEditor
 
     /// <summary>Stage 4: one resident slot's accounted memory, for the
     /// measurement report. <see cref="GpuBytes"/> is the total
-    /// <c>gc_viewport_memory</c> reports (source, target, LUT, transfer and
-    /// the two-pass intermediate).</summary>
+    /// <c>gc_viewport_memory</c> reports (source, target, LUT, transfer, the
+    /// two-pass intermediate and the film stage's glow planes).</summary>
     internal readonly record struct ViewportSlotMemory(
         ViewportHostRole Role,
         GreyCardViewportMode Mode,
@@ -2416,13 +2476,34 @@ namespace Fujify.Services.PhotoEditor
         /// Camera calibration or Point Color stage. While any acts the host
         /// keeps the CPU finish; all are pointwise, so this is a stage-coverage
         /// fallback, not a parity compromise.</summary>
-        /// <summary>S48: the WGSL finish has no film halation stage either,
-        /// so a non-neutral film keeps the CPU finish.</summary>
+        /// <summary>S48 Stage 1: the linear-light film effects now have a
+        /// WGSL stage in pass A (the halation and diffusion glows and the
+        /// pointwise white-balance crossover), so a non-neutral film may
+        /// take the GPU viewport. The CPU finish stays the reference and
+        /// the fallback: <c>FUJIFY_VIEWPORT_FILM=cpu</c> keeps every film
+        /// edit on it, and auto takes the GPU only for what the stage
+        /// covers.</summary>
         internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
             (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
             e.Calibration.IsNeutral &&
             !e.PointColors.Any(p => !p.IsNeutral) &&
-            e.Film.IsNeutral;
+            FilmIsGpuCompatible(e.Film);
+
+        /// <summary>Whether the GPU film stage draws this film on the chosen
+        /// path: a neutral film needs no stage anywhere, the CPU path never
+        /// takes it, and auto takes it where the stage covers every acting
+        /// effect.</summary>
+        internal static bool FilmIsGpuCompatible(FilmEffectsSettings film) =>
+            film.IsNeutral ||
+            ViewportFilmPath.Current switch
+            {
+                ViewportFilmPreference.Cpu => false,
+                ViewportFilmPreference.Gpu => true,
+                // Every acting film effect has a stage in pass A today: the
+                // two glows and the crossover. An effect not ported yet
+                // would be named here and kept on the CPU finish.
+                _ => true,
+            };
 
         internal static bool GeometryIsIdentity(RawEditParameters e) =>
             e.Rotation90Steps % 4 == 0 &&
