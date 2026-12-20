@@ -96,7 +96,10 @@ namespace Fujify.Services.PhotoEditor
     ///
     /// There is no fixed upper cap on desktop: a big GPU gets a big
     /// budget. The mobile source caps (<c>IntegratedSourceCapPixels</c>,
-    /// <c>GeneralSourceCapPixels</c>) are unchanged and independent.
+    /// <c>GeneralSourceCapPixels</c>) are no longer applied by the host: the
+    /// adapter's 2D texture side is the source limit and oversized sources
+    /// are reduced (<see cref="ViewportSourceLimit"/>), while only the native
+    /// plan keeps its own integrated-mobile safety cap.
     /// When neither number is known (an old OS, a refused query) the old
     /// fixed defaults remain the last resort so behaviour never regresses
     /// silently.
@@ -318,7 +321,9 @@ namespace Fujify.Services.PhotoEditor
                     return 0;
                 }
                 // The kernel prints kB: 1024 bytes, not 1000.
-                return kilobytes * 1024;
+                return kilobytes > long.MaxValue / 1024
+                    ? 0
+                    : kilobytes * 1024;
             }
             return 0;
         }

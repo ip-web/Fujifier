@@ -89,9 +89,13 @@ namespace Fujify.Services.PhotoEditor
             int width, int height, uint maxTextureSide)
         {
             int factor = ReductionFactor(width, height, maxTextureSide);
+            // Long arithmetic: width + factor - 1 overflows int for a huge
+            // source and factor, while the quotient always fits int.
+            long w = Math.Max(0, width);
+            long h = Math.Max(0, height);
             return (
-                Math.Max(1, (Math.Max(0, width) + factor - 1) / factor),
-                Math.Max(1, (Math.Max(0, height) + factor - 1) / factor));
+                (int)Math.Max(1, (w + factor - 1) / factor),
+                (int)Math.Max(1, (h + factor - 1) / factor));
         }
 
         /// <summary>The source reduced to the adapter's texture side, or
@@ -105,8 +109,15 @@ namespace Fujify.Services.PhotoEditor
         {
             reducedWidth = Math.Max(1, width);
             reducedHeight = Math.Max(1, height);
-            if (rgb == null || width <= 0 || height <= 0 ||
-                rgb.Length < (long)width * height * 3)
+            if (rgb == null || width <= 0 || height <= 0)
+            {
+                return null;
+            }
+            // A managed array is at most int.MaxValue long, so a source whose
+            // pixel count is past that cannot be one: the product is compared
+            // in long to keep width * height * 3 from overflowing.
+            long pixels = (long)width * height;
+            if (pixels > int.MaxValue / 3 || rgb.Length < pixels * 3)
             {
                 return null;
             }
@@ -116,8 +127,17 @@ namespace Fujify.Services.PhotoEditor
                 return null;
             }
             (int w, int h) = ReducedSize(width, height, maxTextureSide);
-            var output = new float[(long)w * h * 3];
-            float inverse = 1f / (factor * factor);
+            long outputLength = (long)w * h * 3;
+            if (outputLength > int.MaxValue)
+            {
+                // Cannot be represented by a managed array; the caller keeps
+                // its source rather than failing.
+                return null;
+            }
+            var output = new float[(int)outputLength];
+            // The box's mean divisor in float: factor * factor overflows int
+            // for a factor past 46340.
+            float inverse = 1f / ((long)factor * factor);
             Parallel.For(0, h, row =>
             {
                 int y0 = row * factor;

@@ -642,6 +642,11 @@ namespace Fujify.Services.PhotoEditor
             public int DevelopedHeight;
             public string DevelopKey = string.Empty;
             public float BaseLiftEv;
+            /// <summary>The exact factor the uploaded source was reduced by
+            /// (1 when it was not): the native reduce maps picture pixel p to
+            /// texture position p / factor, so the view's centre and zoom are
+            /// remapped by this, not by the rounded size ratio.</summary>
+            public float SourceScale = 1f;
             /// <summary>The source has been uploaded to the viewport.
             /// The developed float array is not retained by the slot: the
             /// upload copies it into the GPU texture. When the developed-source
@@ -916,6 +921,21 @@ namespace Fujify.Services.PhotoEditor
             }
             reason = AdapterRejection(_preference, adapter);
             return reason == null;
+        }
+
+        /// <summary>The source size the plan is asked about: the size the
+        /// uploaded source will hold after <see cref="ViewportSourceLimit"/>
+        /// reduces it to the adapter's 2D texture side. The plan is advisory
+        /// (it chooses the mode and reports the display size), and the native
+        /// plan applies its own safety cap to integrated mobile adapters, so
+        /// asking it about the pre-reduction size would refuse a source the
+        /// host can draw (60 MP on a 4096-side phone reduces to 6.7 MP).</summary>
+        private static (uint Width, uint Height) PlannedSourceSize(
+            ViewportHostRequest request, GreyCardViewportAdapter adapter)
+        {
+            (int width, int height) = ViewportSourceLimit.ReducedSize(
+                request.SourceWidth, request.SourceHeight, adapter.MaxTexture2d);
+            return ((uint)Math.Max(1, width), (uint)Math.Max(1, height));
         }
 
         public long Submitted => Interlocked.Read(ref _submitted);
@@ -1305,8 +1325,9 @@ namespace Fujify.Services.PhotoEditor
                 return;
             }
             uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+            (uint plannedWidth, uint plannedHeight) = PlannedSourceSize(request, adapter!);
             ViewportHostPlanResult planned = EnsurePlan(
-                (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+                plannedWidth, plannedHeight, maxEdge);
             if (planned.Choice == null || !planned.Choice.CanRun)
             {
                 RecordWarmFailure(
@@ -1353,6 +1374,7 @@ namespace Fujify.Services.PhotoEditor
             int sourceW = 0, sourceH = 0;
             string? developError = null;
             float[] linear;
+            float sourceScale = 1f;
             bool sourceChargedToCache = false;
             // Stage 4c: a source developed for this image before (the previous
             // filmstrip image, a return to this one) is reused instead of
@@ -1363,9 +1385,12 @@ namespace Fujify.Services.PhotoEditor
                 : ViewportSourceCache.KeyFor(
                     imageKey, request.SourceWidth, request.SourceHeight,
                     request.BaseLiftEv, developKey);
+            bool fromCache = false;
             if (cacheKey != null &&
-                _sourceCache!.TryGet(cacheKey, out float[] cached, out int cachedW, out int cachedH))
+                _sourceCache!.TryGet(
+                    cacheKey, out float[] cached, out int cachedW, out int cachedH))
             {
+                fromCache = true;
                 linear = cached;
                 sourceW = cachedW;
                 sourceH = cachedH;
@@ -1395,30 +1420,41 @@ namespace Fujify.Services.PhotoEditor
                     return;
                 }
                 linear = developed;
-                // The adapter's 2D texture side is the source limit: a
-                // developed source past it is reduced proportionally (aspect
-                // kept, never upscaled) before it is cached, charged and
-                // uploaded. The native renderer would reduce the upload with
-                // the same whole-factor rule; doing it here first keeps the
-                // f32 copy, the halves conversion and the source cache within
-                // the device. The view is rescaled where it is set.
+            }
+            // The adapter's 2D texture side is the source limit: a source past
+            // it is reduced proportionally (aspect kept, never upscaled)
+            // before it is charged and uploaded. The native renderer would
+            // reduce the upload with the same whole-factor rule; doing it here
+            // first keeps the f32 copy, the halves conversion and the source
+            // cache within the device. A cached source is reduced too, since
+            // the cache outlives a host and an entry may have been made for a
+            // larger adapter. The view is rescaled where it is set, by the
+            // exact 1/factor (a position in the picture divided by the factor
+            // is the position in the texture), not by the rounded size ratio.
+            int reduceFactor = ViewportSourceLimit.ReductionFactor(
+                sourceW, sourceH, adapter!.MaxTexture2d);
+            if (reduceFactor > 1)
+            {
                 float[]? reduced = ViewportSourceLimit.ReduceToTextureSide(
-                    developed, sourceW, sourceH, adapter!.MaxTexture2d,
+                    linear, sourceW, sourceH, adapter.MaxTexture2d,
                     out int reducedWidth, out int reducedHeight);
                 if (reduced != null)
                 {
                     linear = reduced;
                     sourceW = reducedWidth;
                     sourceH = reducedHeight;
+                    sourceScale = 1f / reduceFactor;
+                    // The slot now holds its own array, not the cache's.
+                    sourceChargedToCache = false;
                 }
-                // Kept even when the warm is cancelled below: the develop is
-                // the expensive step and its result is what a later warm of
-                // this image wants.
-                if (cacheKey != null)
-                {
-                    sourceChargedToCache =
-                        _sourceCache!.Store(cacheKey, imageKey, linear, sourceW, sourceH);
-                }
+            }
+            // Kept even when the warm is cancelled below: the develop is the
+            // expensive step and its result is what a later warm of this
+            // image wants.
+            if (!fromCache && cacheKey != null)
+            {
+                sourceChargedToCache =
+                    _sourceCache!.Store(cacheKey, imageKey, linear, sourceW, sourceH);
             }
             // The develop is the long native step and cannot be interrupted,
             // but its result is not uploaded once the warm was cancelled.
@@ -1494,6 +1530,7 @@ namespace Fujify.Services.PhotoEditor
             slot.RequestedHeight = request.SourceHeight;
             slot.DevelopedWidth = sourceW;
             slot.DevelopedHeight = sourceH;
+            slot.SourceScale = sourceScale;
             slot.DevelopKey = developKey;
             slot.BaseLiftEv = request.BaseLiftEv;
             slot.HasSource = true;
@@ -1720,8 +1757,9 @@ namespace Fujify.Services.PhotoEditor
             }
 
             uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+            (uint plannedWidth, uint plannedHeight) = PlannedSourceSize(request, adapter!);
             ViewportHostPlanResult planned = EnsurePlan(
-                (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+                plannedWidth, plannedHeight, maxEdge);
             if (planned.Choice == null || !planned.Choice.CanRun)
             {
                 return (Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused"), null);
@@ -1777,15 +1815,12 @@ namespace Fujify.Services.PhotoEditor
             {
                 // The uploaded source may be reduced below the request's
                 // source size to fit the adapter's 2D texture side
-                // (ViewportSourceLimit). The request's zoom and center are in
-                // request-source pixels, so scale them onto the reduced
-                // texture (the center by s, the zoom by 1/s) to keep the same
-                // region under the same frame.
-                float sourceScale = slot.DevelopedWidth / (float)Math.Max(1, slot.RequestedWidth);
-                if (!(sourceScale > 0f))
-                {
-                    sourceScale = 1f;
-                }
+                // (ViewportSourceLimit). The native reduce maps picture pixel p
+                // to texture position p / factor, so the exact scale stored
+                // with the slot (1/factor) remaps the request's zoom and center
+                // onto the reduced texture (the center by s, the zoom by 1/s)
+                // and the same region stays under the same frame.
+                float sourceScale = slot.SourceScale > 0f ? slot.SourceScale : 1f;
                 frame = _engine.RenderViewportFrame(
                     _api, slot.Viewport, request.Edit, request.BaseLiftEv,
                     (float)request.SourceWidth / Math.Max(1, request.SourceHeight),
@@ -2102,6 +2137,7 @@ namespace Fujify.Services.PhotoEditor
                     // Keep the viewport/device: a same-size warm only has
                     // to upload the newly developed source again.
                     slot.HasSource = false;
+                    slot.SourceScale = 1f;
                     slot.SourceBytes = 0;
                     slot.SourceChargedToCache = false;
                     slot.DevelopKey = string.Empty;
