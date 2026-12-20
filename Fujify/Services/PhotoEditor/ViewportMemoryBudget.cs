@@ -291,11 +291,6 @@ namespace Fujify.Services.PhotoEditor
                 long memAvailable = AndroidMemory.AvailableBytes(File.ReadAllText);
                 if (memAvailable > 0) return memAvailable;
             }
-            if (OperatingSystem.IsMacOS())
-            {
-                long hostAvailable = MacOsMemory.AvailableBytes();
-                if (hostAvailable > 0) return hostAvailable;
-            }
             try
             {
                 GCMemoryInfo info = GC.GetGCMemoryInfo();

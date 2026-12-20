@@ -27,11 +27,11 @@ namespace Fujify.Services.PhotoEditor
     /// <summary>
     /// The macOS available-memory source: libSystem's <c>sysctlbyname</c>
     /// (page size and physical RAM) plus <c>host_statistics64</c> with
-    /// <c>HOST_VM_INFO64</c>. Available memory is the free, inactive and
-    /// speculative page count times the page size: the same "what can a new
-    /// allocation take" view the Android source reads from <c>MemAvailable</c>,
-    /// and the right one for the shared CPU/GPU pool of an integrated (Metal)
-    /// adapter.
+    /// <c>HOST_VM_INFO64</c>. Available memory is the free and inactive page
+    /// count times the page size (the kernel's <c>free_count</c> already
+    /// includes speculative pages): the same "what can a new allocation take"
+    /// view the Android source reads from <c>MemAvailable</c>, and the right
+    /// one for the shared CPU/GPU pool of an integrated (Metal) adapter.
     ///
     /// Every native call is best effort: a failed sysctl, a refused Mach
     /// call, an unexpected struct size or a zero answer returns 0 and the
@@ -43,8 +43,19 @@ namespace Fujify.Services.PhotoEditor
     {
         private const string LibraryName = "libSystem.B.dylib";
         private const int HostVmInfo64 = 4;
-        private const uint VmStatistics64Count = 38;
+        // HOST_VM_INFO64_REV2_COUNT: sizeof(vm_statistics64_data_t) in
+        // integer_t units on current XNU (40). REV1 (the struct before
+        // swapped_count) is offsetof(swapped_count)/4 = 38, and REV0 stops
+        // before decompressions at 24. The caller always offers the rev2
+        // capacity; the kernel fills only what fits and reports the revision
+        // it wrote.
+        internal const uint VmStatistics64Count = 40;
+        internal const uint VmStatistics64Rev1Count = 38;
         private const int KernSuccess = 0;
+
+        /// <summary>For the tests: the managed struct must be exactly the
+        /// rev2 size the kernel writes (40 integer_t = 160 bytes).</summary>
+        internal static int NativeStructSize => Marshal.SizeOf<VmStatistics64>();
 
         // mach_host_self returns a send right to the host port. The port is
         // valid for the process lifetime, so it is taken once and kept; Lazy
@@ -60,24 +71,33 @@ namespace Fujify.Services.PhotoEditor
             try
             {
                 ulong pageSize = SysctlUInt64("hw.pagesize");
-                ulong physical = SysctlUInt64("hw.memsize");
-                if (pageSize == 0 || physical == 0) return 0;
+                if (pageSize == 0) return 0;
 
                 var statistics = default(VmStatistics64);
                 uint count = VmStatistics64Count;
                 int result = host_statistics64(
                     _hostPort.Value, HostVmInfo64, ref statistics, ref count);
-                // A count other than the one asked for means the kernel's
-                // struct does not match this layout: the tail fields would be
-                // uninitialized, so answer nothing instead of guessing.
-                if (result != KernSuccess || count != VmStatistics64Count) return 0;
+                // An older kernel stops at rev1 (38) and the current one
+                // writes rev2 (40); both only fill fields this struct models.
+                // Any other count is a layout this code does not describe, so
+                // answer nothing instead of reading a field at the wrong
+                // offset.
+                if (result != KernSuccess ||
+                    (count != VmStatistics64Rev1Count && count != VmStatistics64Count))
+                {
+                    return 0;
+                }
 
                 long available = AvailableBytes(
-                    pageSize, statistics.FreeCount, statistics.InactiveCount,
-                    statistics.SpeculativeCount);
+                    pageSize, statistics.FreeCount, statistics.InactiveCount);
+                if (available <= 0) return 0;
+
                 // hw.memsize is the physical total: a page count can never
-                // describe more memory than the machine has.
-                if (physical <= long.MaxValue && (ulong)available > physical)
+                // describe more memory than the machine has. It only clamps,
+                // so a failed query must not discard a valid page answer.
+                ulong physical = SysctlUInt64("hw.memsize");
+                if (physical > 0 && physical <= long.MaxValue &&
+                    (ulong)available > physical)
                 {
                     return (long)physical;
                 }
@@ -90,14 +110,16 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        /// <summary>The pure part: free, inactive and speculative pages are
-        /// what a new allocation can claim, so their byte total is the
-        /// available memory. Saturates at <see cref="long.MaxValue"/> instead
-        /// of overflowing on absurd inputs.</summary>
+        /// <summary>The pure part: free and inactive pages are what a new
+        /// allocation can claim, so their byte total is the available
+        /// memory. Speculative pages are not added: <c>vm_stats</c> already
+        /// folded them into <c>free_count</c>. Saturates at
+        /// <see cref="long.MaxValue"/> instead of overflowing on absurd
+        /// inputs.</summary>
         internal static long AvailableBytes(
-            ulong pageSize, uint free, uint inactive, uint speculative)
+            ulong pageSize, uint free, uint inactive)
         {
-            ulong pages = (ulong)free + inactive + speculative;
+            ulong pages = (ulong)free + inactive;
             if (pageSize == 0 || pages == 0) return 0;
             if (pages > (ulong)long.MaxValue / pageSize) return long.MaxValue;
             return (long)(pages * pageSize);
@@ -120,7 +142,9 @@ namespace Fujify.Services.PhotoEditor
         }
 
         // Mirrors vm_statistics64_data_t from <mach/vm_statistics.h>; the
-        // field order and types are the ABI, so do not reorder them.
+        // field order and types are the ABI, so do not reorder them. Rev2
+        // appends swapped_count to the rev1 struct; a rev1 kernel writes
+        // every field before it and reports 38.
         [StructLayout(LayoutKind.Sequential)]
         private struct VmStatistics64
         {
@@ -148,17 +172,18 @@ namespace Fujify.Services.PhotoEditor
             public uint ExternalPageCount;
             public uint InternalPageCount;
             public ulong TotalUncompressedPagesInCompressor;
+            public ulong SwappedCount;
         }
 
-        [DllImport(LibraryName)]
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         private static extern int sysctlbyname(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
             ref ulong oldp, ref nuint oldlenp, IntPtr newp, nuint newlen);
 
-        [DllImport(LibraryName)]
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         private static extern uint mach_host_self();
 
-        [DllImport(LibraryName)]
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         private static extern int host_statistics64(
             uint host, int flavor, ref VmStatistics64 info, ref uint infoCount);
     }
