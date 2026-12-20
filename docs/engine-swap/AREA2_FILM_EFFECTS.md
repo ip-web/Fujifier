@@ -17,8 +17,10 @@ exposed and shaped with the scene it came from, not with the displayed
 picture.
 
 The glow pass is whole-frame at half of each side (a 2x2 mean per
-sample). A 100 % ROI render therefore runs it over the whole picture and
-crops afterwards, exactly as the S41 optical finish does.
+sample). On the CPU finish a 100 % ROI render therefore runs it over the
+whole picture and crops afterwards, exactly as the S41 optical finish
+does; the GPU viewport draws it over pass A's region instead (see "The
+viewport").
 
 ## The controls
 
@@ -56,8 +58,34 @@ luminance about mid grey, applied as a gain normalised to the pixel's own
 luminance. For a color of positive luminance it preserves luminance
 exactly; a black (or non-positive-luminance) pixel falls back to the
 gain's weighted mean, which does not preserve it. It composes with the
-global white balance instead of replacing it, and the Fujifilm
-`WbShiftRed/Blue` recipe shift stays a separate control.
+global white balance instead of replacing it. The Fujifilm
+`WbShiftRed/Blue` fine shift stays a separate control: its editor sliders
+were retired in Stage 4 (see "Retired controls"), but the fields are
+still mapped into the develop's white-balance target and are still used
+by the camera HUD and recipe import.
+
+## Retired controls
+
+Stage 4 moved the overlapping sliders out of the editor inspector
+(`DECISIONS.md` D14). Three controls are no longer shown there:
+
+- **Optical Effects - Halation** and **Highlight Diffusion**, the S41
+  display-referred stage (`S41_OPTICAL_EFFECTS.md`). Bleach Bypass and
+  Fade stay visible in that group.
+- **Fujifilm R/B shift** (`WbShiftRed`/`WbShiftBlue`) in the film-recipe
+  white-balance block.
+
+An old edit does not change: the fields stay in `RawEditParameters`,
+stay saved, and still render. The CPU finish still applies the S41
+halation and highlight diffusion, the R/B shift still moves the
+white-balance target, and the camera HUD and recipe import still read and
+write the shift.
+
+The **Film Effects** group is the one place to adjust halation,
+diffusion and red/blue crossover now. Its Halation, Diffusion and
+White-balance crossover controls are the visible versions of the same
+three ideas; they are different maths, not converted values, so an old
+value is never moved into them.
 
 ## Neutral is a no-op
 
@@ -74,27 +102,77 @@ changes nothing and keeps the viewport on the CPU finish. That is a
 conservative test, not a render difference. `GreyCardFilmNativeTests`
 holds a fully specified neutral film to the default render byte for byte.
 
-## CPU-only viewport
+## The viewport
 
-The WGSL viewport has no film stage, so `GreyCardViewportHost`'s
-`FinishIsGpuCompatible` is false while the film section is non-neutral and
-the GPU host is bypassed: the frame comes from the CPU finish. During an
-explicit slider drag the editor schedules an interactive CPU draft and a
-debounced full settle (`PhotoEditorViewModel.ScheduleRender`); a
-film edit takes that CPU draft path with the status reason "…or film
-effects", and the settle runs after the drag. Request-to-frame is
-therefore the CPU draft's latency, not the GPU's, and the presented
-cadence is one coalesced draft at a time: a new tick marks the loop dirty
-and only the latest edit is drawn.
+The film has a WGSL stage in pass A of the two-pass viewport, above the
+develop marker and in the CPU's order: after the masks read the source,
+before the detail bands, the white balance and the exposure. The two glows
+are drawn first, at half of each side, into four `Rgba16Float` planes (the
+seed, two ping-pong planes, and the halation's result; the diffusion's
+takes the seed's place once its blurs have read it): the seed is the
+admitted 2x2 mean through the highlight mask, each scale is the box blur
+applied twice an axis - clamping between passes exactly as the CPU's
+`box_blur` does, so the picture's edge matches and not only the interior -
+and a mix takes 0.6 of the tight scale and 0.4 of the wide, then the
+halation's core and tint or the diffusion's roll-off. The composite in
+`fs_main` screens them on, lifts the midtones, clamps to the picture's peak
+and applies the crossover: the CPU's `film_pixel` arithmetic.
 
-While a drag moves the film's spatial block (the halation or diffusion
-amounts, or their shaping fields), the interactive CPU draft renders a
-copy of the edit with the halation and diffusion amounts at zero: the
-preview keeps the settled halo on screen and only the white-balance
-crossover updates live, and the full glow lands with the debounced
-settle. A drag that leaves the spatial block alone - exposure under an
-existing halo - keeps the glow in the draft. The copy is the draft's own;
-the photo's edit and the catalog are never mutated.
+The glow's region is the pass A region on the full frame's
+half-resolution grid, so a pan inside the region neither recomputes nor
+shifts it; a film change or a new develop does. Pass A's region grows by
+the kernel's reach, derived from the same radius formula the CPU glow uses
+(`2 * (2r + 1) + 2` source pixels: the tent's support, the composite's
+bilinear tap, and the half-resolution grid's alignment).
+
+The diffusion clamps to the whole-frame picture peak, which is
+non-local: it is the largest admitted channel, scanned once when the
+picture is uploaded and carried in the draw's uniform, so no frame reads
+the source again for it.
+
+Memory is 32 bytes a half-resolution sample while the film acts (8 bytes a
+source pixel: about 481 MB at 60 MP, 14 MB at a 1600 px preview). It is
+reported by `gc_viewport_memory` as `film_bytes` and charged to the
+viewport's budget. A neutral plan allocates nothing, draws nothing and
+returns the pixel bit for bit.
+
+The planes are keyed on the source size, the film plan and the develop
+generation, and are reused while their size holds: a film edit misses the key
+and redraws the glow into the planes it already has, it does not make new
+ones. The pass A intermediate and the read-back staging buffer are reused the
+same way. Each redraw submits a fixed number of small passes - twenty with
+both effects acting, ten for one - and each pass creates its own 96-byte
+uniform buffer, bind group and four texture views, exactly as the
+output-sharpen passes beside it do. The per-frame count is fixed but not
+zero: a film frame with both effects makes twenty uniform buffers, twenty
+bind groups and about eighty views. They are host-side transients, not
+textures, not reported by `gc_viewport_memory`, and released with the command
+encoder; pooling them is a possible future improvement. The large
+allocations - the glow planes, the pass A intermediate and the read-back
+staging buffer - are the ones that are reused.
+
+The CPU finish stays the reference and the fallback. `FUJIFY_VIEWPORT_FILM`
+(internal: `auto`, `gpu` or `cpu`) selects the path for the tests; there is
+no user-facing setting. In `auto` the host takes the GPU stage for the
+effects it covers and the CPU finish otherwise.
+
+During an explicit slider drag the editor draws finish-only changes on the
+warm viewport host and keeps a debounced full settle behind the gesture
+(`PhotoEditorViewModel.ScheduleRender`). A film edit is finish-only - the
+film is not in the develop key - so while the GPU stage is available a
+halation or diffusion drag is drawn by the host from its warm source on every
+tick, with the same latest-wins rule as any other finish control: one request
+in flight, a new tick only marks the loop dirty, and the latest edit is the
+one drawn.
+
+With `FUJIFY_VIEWPORT_FILM=cpu`, or when the host cannot draw the view, a film
+edit takes the interactive CPU draft path with the status reason "…or film
+effects", and that draft renders the whole film: both glows and the
+crossover. There is no glow-less draft. The settle after the drag still runs
+for what needs it (a reduced draft, noise reduction, hot pixels, a zoomed ROI
+draft), and an explicit host drag always settles once at its end; the settle
+paints the full film too. The draft is one coalesced frame at a time, and it
+works on its own copy: the photo's edit and the catalog are never mutated.
 
 ## Radius at a small preview
 
@@ -105,7 +183,7 @@ the whole slider spans about 1–3 samples, so radius changes are barely
 visible there; judge the radius at 100 % or on an export, where a 61 MP
 frame reaches the 8-sample clamp.
 
-## Memory
+## Memory (CPU finish)
 
 One channel is processed at a time: the glow pass holds one shared work
 plane plus three channel output planes per acting effect, plus a scratch
@@ -150,16 +228,14 @@ A second run of the same test added the interactive draft scale
 The draft scale barely moves the film cost: the half-resolution glow
 shrinks with the source, but the screening and the crossover run per
 output pixel at the 1600x1000 target. Halation + diffusion stays about
-2.7x the neutral draft, which is why the draft drops the glow during a
-film-spatial drag rather than relying on a smaller draft edge.
+2.7x the neutral draft on the CPU path.
 
 The crossover is nearly free against the baseline. The two glows are the
 stage's cost - up to 3.3x the CPU finish baseline - and the draft table
-shows the draft edge alone does not fix that. The existing
-draft-plus-settle, with the glow dropped from the draft while a
-film-spatial drag runs, keeps the interactive frame near the neutral
-cost; no new scheduler is involved. A future WGSL film stage is the
-remaining improvement path.
+shows the draft edge alone does not fix that. These are CPU-path numbers:
+on the GPU stage a film drag is drawn by the warm viewport host (see "The
+viewport"), so the interactive frame no longer pays the CPU glow cost. The
+CPU finish keeps them as its reference and fallback.
 
 ## Presets
 

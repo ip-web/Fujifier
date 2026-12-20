@@ -823,6 +823,11 @@ namespace Fujify.Services.PhotoEditor
         public const uint ViewportPixelFormatRgba8 = 1;
         public const uint ViewportPixelFormatBgra8 = 2;
 
+        /// <summary>The viewport's GPU memory report. <c>IntermediateBytes</c>
+        /// is the two-pass intermediate; <c>FilmBytes</c> the film stage's
+        /// glow planes while it acts; <c>TotalBytes</c> sums every field.
+        /// The struct is <c>GcViewportMemory</c> in
+        /// native/greycard_ffi/src/viewport.rs, field for field.</summary>
         [StructLayout(LayoutKind.Sequential)]
         public struct GcViewportMemory
         {
@@ -833,6 +838,7 @@ namespace Fujify.Services.PhotoEditor
             public ulong LutBytes;
             public ulong TransferBytes;
             public ulong IntermediateBytes;
+            public ulong FilmBytes;
             public ulong TotalBytes;
         }
 

@@ -2296,7 +2296,7 @@
                         <!-- ==================== FILM RECIPE MODE CONTROLS (Fujifilm In-Camera / X RAW Studio Style) ==================== -->
                         <StackPanel IsVisible="{Binding IsFilmRecipeMode}" Classes="editor-mode-stack">
 
-                            <!-- WHITE BALANCE + R/B SHIFT -->
+                            <!-- WHITE BALANCE -->
                             <StackPanel Classes="editor-group" IsVisible="{Binding IsRecipeWbBlockVisible}">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <Button Grid.Column="0" Classes="section-header-btn" Command="{Binding ToggleSectionCommand}" CommandParameter="RecipeWhiteBalance"
@@ -2327,19 +2327,10 @@
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="2000" Maximum="10000" Value="{Binding TemperatureKelvin}" Tag="AsShotK"/>
 
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="{loc:Loc EditorWbShiftRed}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding WbShiftRed, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                </Grid>
-                                <Slider Classes="editor-slider" Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftRed}"
-                                        IsEnabled="{Binding Controls.WbFineShiftEnabled}" ToolTip.Tip="{Binding Controls.WbFineShiftReason}"/>
-
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="{loc:Loc EditorWbShiftBlue}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding WbShiftBlue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                </Grid>
-                                <Slider Classes="editor-slider" Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftBlue}"
-                                        IsEnabled="{Binding Controls.WbFineShiftEnabled}" ToolTip.Tip="{Binding Controls.WbFineShiftReason}"/>
+                                <!-- Stage 4: no R/B fine-shift sliders here any more; the Film Effects WB
+                                     crossover is the visible red/blue control. WbShiftRed/WbShiftBlue stay
+                                     in the model and keep their white-balance mapping (the camera HUD and
+                                     recipe import still use them), so saved edits render unchanged. -->
                                 </StackPanel>
                             </StackPanel>
 
@@ -2690,19 +2681,10 @@
                             <!-- S41: the optical finish, after the tone and color stages, before the grain -->
                             <TextBlock Text="{loc:Loc EditorOpticalEffects}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
 
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="{loc:Loc EditorHighlightDiffusion}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding HighlightDiffusion, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                            </Grid>
-                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding HighlightDiffusion}"
-                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
-
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="{loc:Loc EditorHalation}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding Halation, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                            </Grid>
-                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Halation}"
-                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+                            <!-- Stage 4: Highlight Diffusion and Halation have no inspector sliders any
+                                 more; the linear-light Film Effects group below is the visible
+                                 halation/diffusion set. Both fields stay in RawEditParameters and keep
+                                 rendering, so old edits and presets are unchanged. -->
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorBleachBypass}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>

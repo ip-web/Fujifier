@@ -293,6 +293,19 @@ struct Params {
     // blue lanes at their final writes (`GcViewportInfo.format` 2).
     // Zero for every other draw, whose read is RGBA.
     out_bgra: vec4<f32>,
+    // The film stage at this draw: in x whether it acts, in y and z the
+    // halation and diffusion amounts, in w the crossover's.
+    film: vec4<f32>,
+    // The halation's threshold and core, then its tint's red and green.
+    film_shape: vec4<f32>,
+    // The tint's blue, the diffusion's threshold, its roll-off and its
+    // midtone lift.
+    film_shape2: vec4<f32>,
+    // The crossover's shadow and highlight tints, then the picture's
+    // peak channel, which the diffusion clamps to.
+    film_wb: vec4<f32>,
+    // The half-resolution origin and size of the glow planes.
+    film_region: vec4<f32>,
 };
 
 // A local adjustment: its look's parameters as the global ones are
@@ -479,6 +492,10 @@ const LUMA: vec3<f32> = vec3<f32>(0.2627, 0.6780, 0.0593);
 // sRGB, sRGB to linear, then the LUT's gamma-2.2 output to sRGB, each
 // 4097 values from 0 to 1.
 @group(0) @binding(19) var<storage, read> fuji_tables: array<f32>;
+// The film glow at half of each side: the halation's and the diffusion's,
+// a texel of nothing while one does not act (`film.wgsl` draws them).
+@group(0) @binding(20) var film_halation: texture_2d<f32>;
+@group(0) @binding(21) var film_diffusion: texture_2d<f32>;
 
 // Fujifilm's finish, the CPU's `fujifilm::FujifilmFinish::pixel` in the
 // display curve's place: the scene (the working space's linear Rec.2020
@@ -755,6 +772,91 @@ fn fuji_pixel(scene: vec3<f32>, reference: vec3<f32>) -> vec3<f32> {
     );
 }
 
+fn glow_load(tex: texture_2d<f32>, i: vec2<i32>, o: vec2<i32>) -> vec4<f32> {
+    let limit = vec2<i32>(textureDimensions(tex)) - vec2<i32>(1, 1);
+    return textureLoad(tex, clamp(i + o, vec2<i32>(0), limit), 0);
+}
+
+// The film stage's glow at a source pixel: the half-resolution plane
+// bilinearly, as `FilmGlow::at` in `finish.rs`: a sample sits at its 2x2
+// block's center, `(x - 0.5) / 2`, held to the plane's edge. Read by load
+// and interpolated here, so the weights are the CPU's own and not the
+// hardware's fixed-point ones.
+fn film_glow_at(tex: texture_2d<f32>, at: vec2<f32>) -> vec3<f32> {
+    if (p.film_region.z < 1.0) {
+        return vec3<f32>(0.0);
+    }
+    // `at` is the pixel's center, the CPU's index plus a half: its
+    // `(x - 0.5) / 2` is `(at - 1) / 2` here, a sample at its block's center.
+    let fx = clamp(
+        (at.x - 1.0) * 0.5, 0.0, p.film_region.x + p.film_region.z - 1.0);
+    let fy = clamp(
+        (at.y - 1.0) * 0.5, 0.0, p.film_region.y + p.film_region.w - 1.0);
+    let s = vec2<f32>(fx, fy) - p.film_region.xy;
+    let base = floor(s);
+    let f = s - base;
+    let i = vec2<i32>(base);
+    let top = mix(glow_load(tex, i, vec2<i32>(0, 0)), glow_load(tex, i, vec2<i32>(1, 0)), f.x);
+    let bottom = mix(glow_load(tex, i, vec2<i32>(0, 1)), glow_load(tex, i, vec2<i32>(1, 1)), f.x);
+    return mix(top, bottom, f.y).rgb;
+}
+
+// The linear-light screen, as `screen_hdr` in `finish.rs`: the glow added in
+// proportion to the room a channel has under one, so an HDR highlight is
+// not dimmed.
+fn film_screen(c: vec3<f32>, h: vec3<f32>) -> vec3<f32> {
+    return c + h * clamp(vec3<f32>(1.0) - c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The white-balance crossover, as `wb_crossover` in `finish.rs`: a red/blue
+// split weighted by the pixel's log2 luminance about mid grey, normalized
+// by what the gain does to this pixel so its luminance is held exactly.
+fn film_wb_crossover(c: vec3<f32>) -> vec3<f32> {
+    let y = max(dot(LUMA, c), 0.0);
+    let u = log2(max(y, 1e-6) / MID_GREY);
+    let ws = 1.0 - smoothstep(-2.0, 0.0, u);
+    let wh = smoothstep(0.0, 2.0, u);
+    let d = p.film.w * (p.film_wb.x * ws + p.film_wb.y * wh);
+    if (d == 0.0) {
+        return c;
+    }
+    let gain = vec3<f32>(exp2(0.5 * d), 1.0, exp2(-0.5 * d));
+    let y_in = dot(LUMA, c);
+    let y_gained = dot(LUMA, c * gain);
+    var norm = dot(LUMA, gain);
+    if (y_in > 0.0 && y_gained > 0.0) {
+        norm = y_gained / y_in;
+    }
+    return c * gain / norm;
+}
+
+// The film stage on one developed pixel, as `film_pixel` in `finish.rs`:
+// the halation's screen, the diffusion's screen and midtone lift clamped to
+// the picture's peak, and last the crossover. Every term is non-negative,
+// so the stage cannot ring or crush black.
+fn film_pixel(c: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
+    var out = c;
+    if (p.film.y > 0.005) {
+        out = film_screen(out, film_glow_at(film_halation, at) * p.film.y);
+    }
+    if (p.film.z > 0.005) {
+        out = film_screen(out, film_glow_at(film_diffusion, at) * p.film.z);
+        // The lift and the peak clamp are the glow's, as the CPU's are:
+        // with no glow for this picture they do not run.
+        if (p.film_region.z >= 1.0) {
+            let y = dot(LUMA, c);
+            let t = smoothstep(0.0, 1.0, y);
+            let mid = 4.0 * t * (1.0 - t);
+            let lift = p.film_shape2.w * p.film.z * 0.05 * mid;
+            out = min(out + vec3<f32>(lift), vec3<f32>(p.film_wb.z));
+        }
+    }
+    if (p.film.w > 0.005) {
+        out = film_wb_crossover(out);
+    }
+    return out;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     // One triangle covering the target.
@@ -932,6 +1034,15 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             sample = vec3<f32>(lab0.x, m * exp2(p.range.z / 3.0));
         }
     }
+    // The linear-light film stage, first in the display finish as
+    // `finish.rs` puts it: after the masks read the source, before the
+    // detail bands, the white balance and the exposure. A neutral plan
+    // leaves the pixel as it is, bit for bit. A turned source waits for its
+    // develop: the glow is in the source's own space and the texture turned.
+    var filmed = t;
+    if (p.film.x > 0.5 && p.source_turn < 0.5) {
+        filmed = film_pixel(t, at);
+    }
     // The white balance here, rows: the preview's (the develop's own
     // white until a new one lands), and each local's own blended in
     // over it by its weight, as `white_at` in `finish.rs` blends them
@@ -1020,7 +1131,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let sa = abs(detail_s);
     detail_s = select(detail_s, sign(detail_s) * 2.0 * (sa - DETAIL_NEGLIGIBLE), sa < 2.0 * DETAIL_NEGLIGIBLE);
     detail_s = clamp(select(detail_s, 0.0, sa < DETAIL_NEGLIGIBLE), -1.0, 1.0);
-    var td = t;
+    var td = filmed;
     // The sharpen's delta first, the develop's last op undone or done
     // again, as `detail::apply` puts it on.
     if (p.detail_clip.w < 0.0) {

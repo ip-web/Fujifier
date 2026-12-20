@@ -92,7 +92,8 @@ namespace Fujify.Tests
             _output.WriteLine(
                 "control split: live 0x{0:X}, frozen 0x{1:X}",
                 caps.LiveControls, caps.FrozenControls);
-            Assert.Equal(13, System.Numerics.BitOperations.PopCount(caps.LiveControls));
+            // The film joined the live groups in S48 Stage 1 (its stage is in pass A).
+            Assert.Equal(14, System.Numerics.BitOperations.PopCount(caps.LiveControls));
             Assert.Equal(12, System.Numerics.BitOperations.PopCount(caps.FrozenControls));
             var software = Capability(GreyCardNative.ViewportForceSoftware);
             _output.WriteLine(
