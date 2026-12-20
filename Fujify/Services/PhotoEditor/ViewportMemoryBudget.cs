@@ -112,12 +112,18 @@ namespace Fujify.Services.PhotoEditor
         internal const double GpuAvailableFraction = 0.875;
 
         /// <summary>The share of the shared CPU/GPU pool the viewport may
-        /// claim on a mobile device. A phone has one pool for everything and
-        /// no separate VRAM: the editor's decode, the native engine, the
-        /// preview bitmaps, the OS and the other apps all live in it, so half
-        /// is the conservative share (the desktop 87.5% assumes a dedicated
-        /// adapter budget the OS already isolated). It is a fraction, not a
-        /// cap: it scales with what the device reports available.</summary>
+        /// claim on a mobile device (Android and iOS). A phone has one pool
+        /// for everything and no separate VRAM: the engine's base image and
+        /// L* plane, the RAW decode, the preview bitmaps, the OS and the
+        /// other apps all live in it, so half is the conservative share (the
+        /// desktop 87.5% assumes a dedicated adapter budget the OS already
+        /// isolated). The adapter-side reduction is what makes half
+        /// workable: one viewport source for a 60 MP RAW on an 8192-limit
+        /// adapter is ~180 MB (4752x3168 float RGB, a factor-2 box
+        /// reduction), not the 722 MB of the full float source. It is a
+        /// fraction, not a cap: it scales with what the device reports
+        /// available, and the budget is a ceiling on the evictable slots and
+        /// the source cache, not an allocation the viewport always takes.</summary>
         internal const double MobileSharedPoolFraction = 0.5;
 
         /// <summary>Tunable: the share of available system RAM the CPU-side
@@ -217,9 +223,11 @@ namespace Fujify.Services.PhotoEditor
     /// <c>GlobalMemoryStatusEx</c>; Android reads <c>/proc/meminfo</c>'s
     /// <c>MemAvailable</c> (the kernel's own estimate of what a new
     /// allocation can take, the right number for a shared phone pool);
-    /// elsewhere the available system memory comes from
-    /// <see cref="GC.GetGCMemoryInfo"/> and the GPU side from the platform's
-    /// best effort (Linux DRM sysfs, nothing on macOS or Android).
+    /// iOS reads <c>os_proc_available_memory</c> (the process's headroom
+    /// before jetsam, see <see cref="IosMemory"/>); elsewhere the available
+    /// system memory comes from <see cref="GC.GetGCMemoryInfo"/> and the GPU
+    /// side from the platform's best effort (Linux DRM sysfs, nothing on
+    /// macOS).
     /// </summary>
     internal sealed class ViewportMemoryProbe : IViewportMemoryProbe
     {
@@ -228,6 +236,17 @@ namespace Fujify.Services.PhotoEditor
             GreyCardViewportBackend backend,
             GreyCardViewportAdapterType adapterType)
         {
+            // iOS: os_proc_available_memory is the process's own headroom
+            // before jetsam, the only honest pool figure here (see
+            // IosMemory). It is queried once per Query; 0 (an app extension,
+            // a missing symbol) keeps the GC fallback below.
+            if (OperatingSystem.IsIOS())
+            {
+                long processAvailable = IosMemory.AvailableBytes();
+                return processAvailable > 0
+                    ? new ViewportMemorySnapshot(0, 0, processAvailable, "os-proc-available")
+                    : new ViewportMemorySnapshot(0, 0, SystemAvailableBytes(), "system");
+            }
             long systemAvailable = SystemAvailableBytes();
             if (OperatingSystem.IsWindows())
             {
