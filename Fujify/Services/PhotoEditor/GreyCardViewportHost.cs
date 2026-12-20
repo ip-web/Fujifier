@@ -30,9 +30,9 @@ using static Fujify.Services.PhotoEditor.GreyCardNative;
 
 namespace Fujify.Services.PhotoEditor
 {
-    /// <summary>The OS families the viewport default distinguishes. macOS,
-    /// Linux, Android and iOS all keep CPU; Windows only enables the GPU
-    /// adapter on x64.</summary>
+    /// <summary>The OS families the viewport default distinguishes. Windows
+    /// (x64 only) and Android enable the GPU adapter; macOS, Linux and iOS
+    /// keep the CPU preview.</summary>
     internal enum ViewportPlatformOs
     {
         Windows,
@@ -55,12 +55,14 @@ namespace Fujify.Services.PhotoEditor
             return ViewportPlatformOs.Other;
         }
 
-        /// <summary>Windows x64 is the only platform whose never-chosen
-        /// preference resolves to Auto. Windows ARM64 and every other OS
-        /// and architecture stay on the CPU preview.</summary>
+        /// <summary>Android (any architecture) and Windows x64 resolve a
+        /// never-chosen preference to Auto: the GPU viewport is the default
+        /// where it was measured to help. Windows ARM64, macOS, Linux and
+        /// iOS stay on the CPU preview.</summary>
         public static ViewportRenderingPreference DefaultPreference(
             ViewportPlatformOs os, Architecture architecture) =>
-            os == ViewportPlatformOs.Windows && architecture == Architecture.X64
+            os == ViewportPlatformOs.Android ||
+            (os == ViewportPlatformOs.Windows && architecture == Architecture.X64)
                 ? ViewportRenderingPreference.Auto
                 : ViewportRenderingPreference.Cpu;
 
@@ -70,6 +72,12 @@ namespace Fujify.Services.PhotoEditor
 
         public static ViewportRenderingPreference CurrentDefault =>
             DefaultPreference(CurrentOs(), RuntimeInformation.ProcessArchitecture);
+
+        /// <summary>Whether the OS is a mobile platform: one shared memory
+        /// pool for CPU and GPU, so the budget uses the conservative mobile
+        /// share of it (<see cref="ViewportMemoryBudget.MobileSharedPoolFraction"/>).</summary>
+        public static bool IsMobileOs(ViewportPlatformOs os) =>
+            os is ViewportPlatformOs.Android or ViewportPlatformOs.IOS;
     }
 
     /// <summary>The viewport-rendering preference after the settings,
@@ -634,6 +642,11 @@ namespace Fujify.Services.PhotoEditor
             public int DevelopedHeight;
             public string DevelopKey = string.Empty;
             public float BaseLiftEv;
+            /// <summary>The exact whole factor the uploaded source was reduced
+            /// by (1 when it was not): the native reduce maps picture pixel p
+            /// to texture position p / factor, so the view's centre and zoom
+            /// are remapped by this, not by the rounded size ratio.</summary>
+            public int SourceFactor = 1;
             /// <summary>The source has been uploaded to the viewport.
             /// The developed float array is not retained by the slot: the
             /// upload copies it into the GPU texture. When the developed-source
@@ -781,6 +794,12 @@ namespace Fujify.Services.PhotoEditor
         private long _created;
         private long _destroyed;
 
+        /// <summary>The measured mobile source caps the native plan still
+        /// applies to an integrated adapter (26 MP; the S22 Ultra measurements
+        /// in docs/engine-swap/device). The host no longer refuses a source on
+        /// them: a source past the adapter's 2D texture side is reduced
+        /// instead (<see cref="ViewportSourceLimit"/>), and the plan keeps its
+        /// own safety gate.</summary>
         internal const ulong IntegratedSourceCapPixels = 26_000_000;
         internal const ulong GeneralSourceCapPixels = 80_000_000;
         /// <summary>How often the live memory query may run again after
@@ -869,26 +888,15 @@ namespace Fujify.Services.PhotoEditor
         internal static string? SourceLimitRejection(
             int sourceWidth, int sourceHeight, GreyCardViewportAdapter adapter)
         {
-            // The desktop viewport takes the full-resolution source however
-            // large it is: the native renderer reduces what the device's
-            // texture side cannot hold, so a long edge past that side is
-            // drawn (possibly reduced), never handed to the CPU finish for
-            // this reason. The measured mobile caps stay only on the mobile
-            // platforms the host can run on.
-            if (ViewportPlatformDefaults.CurrentOs() is not (
-                ViewportPlatformOs.Android or ViewportPlatformOs.IOS))
-            {
-                return null;
-            }
-            ulong pixels = (ulong)Math.Max(0, sourceWidth) * (ulong)Math.Max(0, sourceHeight);
-            ulong cap = adapter.Type == GreyCardViewportAdapterType.Integrated
-                ? IntegratedSourceCapPixels
-                : GeneralSourceCapPixels;
-            if (pixels > cap)
-            {
-                return $"source {sourceWidth}x{sourceHeight} is past the {cap / 1_000_000} MP adapter source cap";
-            }
-            return null;
+            // The source size is not a refusal reason any more, on any
+            // platform: a source past the adapter's 2D texture side is
+            // reduced proportionally before upload (ViewportSourceLimit) and
+            // the GPU still draws it. Only an adapter too small for the
+            // viewport itself is refused here.
+            string? rejection = ViewportSourceLimit.Rejection(adapter);
+            return rejection == null
+                ? null
+                : $"source {Math.Max(0, sourceWidth)}x{Math.Max(0, sourceHeight)}: {rejection}";
         }
 
         private bool TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? reason)
@@ -913,6 +921,21 @@ namespace Fujify.Services.PhotoEditor
             }
             reason = AdapterRejection(_preference, adapter);
             return reason == null;
+        }
+
+        /// <summary>The source size the plan is asked about: the size the
+        /// uploaded source will hold after <see cref="ViewportSourceLimit"/>
+        /// reduces it to the adapter's 2D texture side. The plan is advisory
+        /// (it chooses the mode and reports the display size), and the native
+        /// plan applies its own safety cap to integrated mobile adapters, so
+        /// asking it about the pre-reduction size would refuse a source the
+        /// host can draw (60 MP on a 4096-side phone reduces to 6.7 MP).</summary>
+        private static (uint Width, uint Height) PlannedSourceSize(
+            ViewportHostRequest request, GreyCardViewportAdapter adapter)
+        {
+            (int width, int height) = ViewportSourceLimit.ReducedSize(
+                request.SourceWidth, request.SourceHeight, adapter.MaxTexture2d);
+            return ((uint)Math.Max(1, width), (uint)Math.Max(1, height));
         }
 
         public long Submitted => Interlocked.Read(ref _submitted);
@@ -1302,8 +1325,9 @@ namespace Fujify.Services.PhotoEditor
                 return;
             }
             uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+            (uint plannedWidth, uint plannedHeight) = PlannedSourceSize(request, adapter!);
             ViewportHostPlanResult planned = EnsurePlan(
-                (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+                plannedWidth, plannedHeight, maxEdge);
             if (planned.Choice == null || !planned.Choice.CanRun)
             {
                 RecordWarmFailure(
@@ -1350,6 +1374,7 @@ namespace Fujify.Services.PhotoEditor
             int sourceW = 0, sourceH = 0;
             string? developError = null;
             float[] linear;
+            int sourceFactor = 1;
             bool sourceChargedToCache = false;
             // Stage 4c: a source developed for this image before (the previous
             // filmstrip image, a return to this one) is reused instead of
@@ -1360,12 +1385,26 @@ namespace Fujify.Services.PhotoEditor
                 : ViewportSourceCache.KeyFor(
                     imageKey, request.SourceWidth, request.SourceHeight,
                     request.BaseLiftEv, developKey);
+            bool fromCache = false;
             if (cacheKey != null &&
-                _sourceCache!.TryGet(cacheKey, out float[] cached, out int cachedW, out int cachedH))
+                _sourceCache!.TryGet(
+                    cacheKey, out float[] cached, out int cachedW, out int cachedH,
+                    out int cachedFactor) &&
+                // A cached source larger than this adapter's texture side is
+                // not used: the upload would reduce it again and compose two
+                // reductions, so it is treated as a miss and developed fresh.
+                ViewportSourceLimit.ReductionFactor(
+                    cachedW, cachedH, adapter!.MaxTexture2d) <= 1)
             {
+                fromCache = true;
                 linear = cached;
                 sourceW = cachedW;
                 sourceH = cachedH;
+                // The cached array was already reduced for the adapter that
+                // stored it, so the texture holds that reduction even when
+                // this adapter could hold the array whole: the view remap
+                // must use the stored factor, not this adapter's.
+                sourceFactor = Math.Max(1, cachedFactor);
                 sourceChargedToCache = true;
             }
             else
@@ -1392,14 +1431,43 @@ namespace Fujify.Services.PhotoEditor
                     return;
                 }
                 linear = developed;
-                // Kept even when the warm is cancelled below: the develop is
-                // the expensive step and its result is what a later warm of
-                // this image wants.
-                if (cacheKey != null)
+            }
+            // The adapter's 2D texture side is the source limit: a freshly
+            // developed source past it is reduced proportionally (aspect kept,
+            // never upscaled) before it is charged and uploaded. The native
+            // renderer would reduce the upload with the same whole-factor
+            // rule; doing it here first keeps the f32 copy, the halves
+            // conversion and the source cache within the device. A cached
+            // source has already been reduced (its stored factor is what the
+            // texture holds), and one that still exceeds this adapter was not
+            // used at all. The view is remapped where it is set, by the exact
+            // factor (a position in the picture divided by the factor is the
+            // position in the texture), not by the rounded size ratio.
+            int reduceFactor = ViewportSourceLimit.ReductionFactor(
+                sourceW, sourceH, adapter!.MaxTexture2d);
+            if (reduceFactor > 1)
+            {
+                float[]? reduced = ViewportSourceLimit.ReduceToTextureSide(
+                    linear, sourceW, sourceH, adapter.MaxTexture2d,
+                    out int reducedWidth, out int reducedHeight);
+                if (reduced != null)
                 {
-                    sourceChargedToCache =
-                        _sourceCache!.Store(cacheKey, imageKey, linear, sourceW, sourceH);
+                    linear = reduced;
+                    sourceW = reducedWidth;
+                    sourceH = reducedHeight;
+                    sourceFactor = reduceFactor;
+                    // The slot now holds its own array, not the cache's.
+                    sourceChargedToCache = false;
                 }
+            }
+            // Kept even when the warm is cancelled below: the develop is the
+            // expensive step and its result is what a later warm of this
+            // image wants.
+            if (!fromCache && cacheKey != null)
+            {
+                sourceChargedToCache =
+                    _sourceCache!.Store(
+                        cacheKey, imageKey, linear, sourceW, sourceH, sourceFactor);
             }
             // The develop is the long native step and cannot be interrupted,
             // but its result is not uploaded once the warm was cancelled.
@@ -1475,6 +1543,7 @@ namespace Fujify.Services.PhotoEditor
             slot.RequestedHeight = request.SourceHeight;
             slot.DevelopedWidth = sourceW;
             slot.DevelopedHeight = sourceH;
+            slot.SourceFactor = sourceFactor;
             slot.DevelopKey = developKey;
             slot.BaseLiftEv = request.BaseLiftEv;
             slot.HasSource = true;
@@ -1701,8 +1770,9 @@ namespace Fujify.Services.PhotoEditor
             }
 
             uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+            (uint plannedWidth, uint plannedHeight) = PlannedSourceSize(request, adapter!);
             ViewportHostPlanResult planned = EnsurePlan(
-                (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+                plannedWidth, plannedHeight, maxEdge);
             if (planned.Choice == null || !planned.Choice.CanRun)
             {
                 return (Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused"), null);
@@ -1756,11 +1826,22 @@ namespace Fujify.Services.PhotoEditor
             long diagDrawStart = ViewportDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             try
             {
+                // The uploaded source may be reduced below the request's
+                // source size to fit the adapter's 2D texture side
+                // (ViewportSourceLimit). The native reduce maps picture pixel p
+                // to texture position p / factor, so the exact factor stored
+                // with the slot remaps the request's view onto the reduced
+                // texture as the shader expects: the zoom scales by the factor
+                // and the centre divides by it, and the same region stays
+                // under the same frame.
+                int sourceFactor = slot.SourceFactor > 0 ? slot.SourceFactor : 1;
                 frame = _engine.RenderViewportFrame(
                     _api, slot.Viewport, request.Edit, request.BaseLiftEv,
                     (float)request.SourceWidth / Math.Max(1, request.SourceHeight),
                     request.TargetWidth, request.TargetHeight,
-                    request.Zoom, request.CenterX, request.CenterY, rgba, bytes);
+                    request.Zoom * sourceFactor,
+                    request.CenterX / sourceFactor,
+                    request.CenterY / sourceFactor, rgba, bytes);
             }
             catch (Exception ex)
             {
@@ -2070,6 +2151,7 @@ namespace Fujify.Services.PhotoEditor
                     // Keep the viewport/device: a same-size warm only has
                     // to upload the newly developed source again.
                     slot.HasSource = false;
+                    slot.SourceFactor = 1;
                     slot.SourceBytes = 0;
                     slot.SourceChargedToCache = false;
                     slot.DevelopKey = string.Empty;
@@ -2274,7 +2356,12 @@ namespace Fujify.Services.PhotoEditor
             _memorySnapshot = QueryMemorySnapshot();
             GreyCardViewportAdapterType type =
                 _adapter?.Type ?? GreyCardViewportAdapterType.Other;
-            long computed = ViewportMemoryBudget.Compute(_memorySnapshot, type);
+            // A phone shares one memory pool between CPU and GPU, so the
+            // budget takes the conservative mobile share of it instead of the
+            // desktop adapter share.
+            bool mobile = ViewportPlatformDefaults.IsMobileOs(
+                ViewportPlatformDefaults.CurrentOs());
+            long computed = ViewportMemoryBudget.Compute(_memorySnapshot, type, mobile);
             if (computed > 0)
             {
                 _memoryBudgetBytes = computed;
@@ -2292,7 +2379,7 @@ namespace Fujify.Services.PhotoEditor
             if (_sourceCache != null)
             {
                 _sourceCache.BudgetBytes =
-                    ViewportMemoryBudget.ComputeCpuSide(_memorySnapshot, type);
+                    ViewportMemoryBudget.ComputeCpuSide(_memorySnapshot, type, mobile);
             }
             Interlocked.Increment(ref _budgetQueries);
             _budgetResolved = true;

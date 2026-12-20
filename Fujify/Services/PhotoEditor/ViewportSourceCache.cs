@@ -44,7 +44,12 @@ namespace Fujify.Services.PhotoEditor
             int Width,
             int Height,
             long Bytes,
-            long LastUsed);
+            long LastUsed,
+            // The exact whole factor the stored array was reduced by to fit
+            // the adapter that stored it (1 when it was not). The texture the
+            // warm uploads it to holds that reduction, so the view remap needs
+            // it even though the array itself already fits a later adapter.
+            int ReductionFactor = 1);
 
         private readonly object _gate = new();
         private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -156,6 +161,13 @@ namespace Fujify.Services.PhotoEditor
         /// stays cached: the array is read-only for its consumers.</summary>
         internal bool TryGet(
             string key, out float[] rgb, out int width, out int height)
+            => TryGet(key, out rgb, out width, out height, out _);
+
+        /// <summary>As <see cref="TryGet(string, out float[], out int, out int)"/>,
+        /// also reporting the factor the stored source was reduced by.</summary>
+        internal bool TryGet(
+            string key, out float[] rgb, out int width, out int height,
+            out int reductionFactor)
         {
             lock (_gate)
             {
@@ -167,12 +179,14 @@ namespace Fujify.Services.PhotoEditor
                     rgb = entry.Rgb;
                     width = entry.Width;
                     height = entry.Height;
+                    reductionFactor = Math.Max(1, entry.ReductionFactor);
                     return true;
                 }
                 _misses++;
                 rgb = Array.Empty<float>();
                 width = 0;
                 height = 0;
+                reductionFactor = 1;
                 return false;
             }
         }
@@ -181,7 +195,8 @@ namespace Fujify.Services.PhotoEditor
         /// used entries until it fits. A source larger than the whole budget
         /// is not stored (it would evict everything and then itself).</summary>
         internal bool Store(
-            string key, string imageKey, float[] rgb, int width, int height)
+            string key, string imageKey, float[] rgb, int width, int height,
+            int reductionFactor = 1)
         {
             ArgumentNullException.ThrowIfNull(rgb);
             long bytes = (long)rgb.LongLength * sizeof(float);
@@ -199,7 +214,8 @@ namespace Fujify.Services.PhotoEditor
                 }
                 EvictToFitLocked(_budgetBytes - bytes);
                 _entries[key] = new Entry(
-                    imageKey, rgb, width, height, bytes, ++_lastUsed);
+                    imageKey, rgb, width, height, bytes, ++_lastUsed,
+                    Math.Max(1, reductionFactor));
                 _bytes += bytes;
                 _stores++;
                 return true;
