@@ -2180,5 +2180,97 @@ namespace Fujify.Tests
             }
             finally { host.Dispose(); }
         }
+
+        [Fact]
+        public async Task ACachedReducedSourceKeepsItsFactorForTheViewRemap()
+        {
+            // A source past the adapter's texture side is reduced before it is
+            // stored; the entry carries the exact factor, so the next host that
+            // hits it remaps the view by 2 even though the reduced array now
+            // fits the adapter whole.
+            var probe = new FakeMemoryProbe
+            {
+                Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+            };
+            var cache = new ViewportSourceCache(16 * 1024 * 1024);
+            ViewportHostRequest request = Request(
+                sourceWidth: 5000, sourceHeight: 100, zoom: 0.5f,
+                centerX: 1000f, centerY: 50f);
+            string key = ViewportSourceCache.KeyFor(
+                "a", 5000, 100, 0f, GreyCardViewportHost.DevelopKey(request));
+
+            var api = new FakeApi();
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            var engine = new FakeEngine();
+            using (var first = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: probe, sourceCache: cache))
+            {
+                ViewportHostResult warmed = await WarmRenderAsync(
+                    first, request, CancellationToken.None);
+                Assert.NotNull(warmed.Frame);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(2500u, api.LastSourceWidth);
+                Assert.Equal(50u, api.LastSourceHeight);
+                Assert.Equal(1, cache.Count);
+                Assert.True(cache.TryGet(
+                    key, out _, out int cachedWidth, out int cachedHeight,
+                    out int cachedFactor));
+                Assert.Equal(2500, cachedWidth);
+                Assert.Equal(50, cachedHeight);
+                Assert.Equal(2, cachedFactor);
+            }
+
+            var secondApi = new FakeApi();
+            secondApi.Adapter = secondApi.Adapter! with { MaxTexture2d = 4096 };
+            var secondEngine = new FakeEngine();
+            using (var second = new GreyCardViewportHost(
+                secondApi, secondEngine, preferTwoPass: false,
+                ViewportRenderingPreference.Gpu, memoryBudgetBytes: 0,
+                session: new ViewportSessionSafety(), memoryProbe: probe,
+                sourceCache: cache))
+            {
+                ViewportHostResult hit = await WarmRenderAsync(
+                    second, request, CancellationToken.None);
+
+                Assert.NotNull(hit.Frame);
+                // The cached reduced array is uploaded: no second develop.
+                Assert.Equal(0, secondEngine.ReadCalls);
+                Assert.Equal(2, cache.Hits);
+                Assert.Equal(2500u, secondApi.LastSourceWidth);
+                Assert.Equal(50u, secondApi.LastSourceHeight);
+                // The stored exact factor 2: zoom doubles, centre halves.
+                Assert.Equal(1f, secondApi.LastZoom);
+                Assert.Equal(500f, secondApi.LastCenterX);
+                Assert.Equal(25f, secondApi.LastCenterY);
+            }
+
+            // A smaller adapter cannot hold the cached array: the entry is not
+            // reused with a composed factor, the source is developed afresh
+            // and reduced by this adapter's own factor 3.
+            var thirdApi = new FakeApi();
+            thirdApi.Adapter = thirdApi.Adapter! with { MaxTexture2d = 2048 };
+            var thirdEngine = new FakeEngine();
+            using (var third = new GreyCardViewportHost(
+                thirdApi, thirdEngine, preferTwoPass: false,
+                ViewportRenderingPreference.Gpu, memoryBudgetBytes: 0,
+                session: new ViewportSessionSafety(), memoryProbe: probe,
+                sourceCache: cache))
+            {
+                ViewportHostResult fresh = await WarmRenderAsync(
+                    third, request, CancellationToken.None);
+
+                Assert.NotNull(fresh.Frame);
+                Assert.Equal(1, thirdEngine.ReadCalls); // developed fresh
+                Assert.Equal(1667u, thirdApi.LastSourceWidth);
+                Assert.Equal(34u, thirdApi.LastSourceHeight);
+                // Factor 3, not the cached 2 composed with 2.
+                Assert.Equal(1.5f, thirdApi.LastZoom);
+                Assert.Equal(1000f / 3f, thirdApi.LastCenterX, 4);
+                Assert.Equal(50f / 3f, thirdApi.LastCenterY, 4);
+                Assert.NotEqual(2f, thirdApi.LastZoom);
+            }
+        }
     }
 }
