@@ -3017,18 +3017,21 @@ editor has two pinch sources feeding one focal session:
   `PointerTouchPadGestureMagnifyEnded`, on a mouse pointer. It is neither
   `Pinch` (that recognizer requires touch/pen contacts) nor Ctrl+wheel.
   `ViewportTouchPadPinch` folds the deltas into the cumulative scale
-  `ViewportPinchSession` expects (product of `1 + delta`, clamped, jitter below
-  0.1 % dropped) and the view feeds the same focal apply/end path. The wheel
-  handler is suppressed while the adapter owns the gesture, so interleaved
-  scroll cannot zoom twice. The adapter refuses to begin during a touch pinch
-  or a modal tool drag, and ends if a tool becomes active mid-gesture.
+  `ViewportPinchSession` expects (product of `1 + delta`, clamped, sub-threshold
+  jitter carried until it adds up) and the view feeds the same focal apply/end
+  path. It begins only on the `Started` event: a phase-None delta stream is
+  ignored, because Avalonia raises `MagnifyEnded` only for a gesture it saw
+  start. The wheel handler is suppressed from `Started` to `MagnifyEnded` (even
+  when the adapter aborts early), so interleaved scroll cannot zoom twice. The
+  adapter refuses to begin during a touch pinch or a modal tool drag, and ends
+  if a tool becomes active mid-gesture.
 - **macOS two-finger scroll** stays `PointerWheelChanged`: over the viewport it
   zooms (Cmd/Ctrl or Alt pans), over panels it scrolls them.
 - **iOS touch pinch** keeps the existing `PinchGestureRecognizer` ->
   `Viewport_Pinch` path (touch/pen contacts, cumulative `Scale`). Remaining
   UIKit behavior is documented, not worked around: system edge gestures
-  (back/home/app switcher) are OS-owned; three-finger undo is a text-input
-  gesture and never reaches the viewport; palm rejection is the OS's.
+  (back/home/app switcher) are OS-owned; three-finger undo is the OS/text-input
+  undo gesture and is not handled by Fujify; palm rejection is the OS's.
 
 Manual checklist (not run in this environment; real trackpad hardware is
 UNVERIFIED):

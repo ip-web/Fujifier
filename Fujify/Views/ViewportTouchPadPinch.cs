@@ -54,9 +54,9 @@ namespace Fujify.Views
     /// </summary>
     internal sealed class ViewportTouchPadPinch
     {
-        /// <summary>Per-event magnification below this is trackpad jitter
-        /// (0.1 % of the scale): it would only add matrix churn, so it is
-        /// swallowed without being applied.</summary>
+        /// <summary>Magnification below this is treated as trackpad jitter:
+        /// it is carried in a residual and only applied once the running sum
+        /// reaches the threshold, so a slow pinch still moves the view.</summary>
         public const double JitterThreshold = 0.001;
 
         /// <summary>Lower bound of the accumulated scale. Only numeric
@@ -70,6 +70,7 @@ namespace Fujify.Views
         private bool _active;
         private bool _ended;
         private double _cumulativeScale = 1.0;
+        private double _residual;
 
         public bool IsActive => _active;
 
@@ -97,21 +98,28 @@ namespace Fujify.Views
             _active = true;
             _ended = false;
             _cumulativeScale = 1.0;
+            _residual = 0.0;
             return true;
         }
 
         /// <summary>Folds one incremental magnification delta into the
-        /// cumulative scale. False when inactive or when the delta is
-        /// non-finite or below <see cref="JitterThreshold"/>; the gesture
-        /// stays active in that case, and <paramref name="cumulativeScale"/>
-        /// keeps its previous value.</summary>
+        /// cumulative scale. False when inactive, when the delta is
+        /// non-finite, or while the carried residual is still below
+        /// <see cref="JitterThreshold"/>; the gesture stays active in that
+        /// case, and <paramref name="cumulativeScale"/> keeps its previous
+        /// value.</summary>
         public bool Accumulate(double magnification, out double cumulativeScale)
         {
             cumulativeScale = _cumulativeScale;
             if (!_active) return false;
             if (!double.IsFinite(magnification)) return false;
-            if (Math.Abs(magnification) < JitterThreshold) return false;
-            double factor = 1.0 + magnification;
+            // Sub-threshold deltas are carried, not dropped: many tiny
+            // increments must add up to the same pinch as one big one.
+            _residual += magnification;
+            if (Math.Abs(_residual) < JitterThreshold) return false;
+            double applied = _residual;
+            _residual = 0.0;
+            double factor = 1.0 + applied;
             if (!double.IsFinite(factor) || factor <= 0) return false;
             _cumulativeScale = Math.Clamp(
                 _cumulativeScale * factor, MinCumulativeScale, MaxCumulativeScale);
@@ -133,6 +141,7 @@ namespace Fujify.Views
             if (!_active) return false;
             _active = false;
             _ended = true;
+            _residual = 0.0;
             return true;
         }
 
@@ -144,6 +153,7 @@ namespace Fujify.Views
             _active = false;
             _ended = false;
             _cumulativeScale = 1.0;
+            _residual = 0.0;
         }
     }
 }

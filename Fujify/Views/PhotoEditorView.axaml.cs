@@ -85,6 +85,11 @@ namespace Fujify.Views
         // where the gesture started.
         private Point? _touchPadPinchOrigin;
         private bool _touchPadPinchOwnsSession;
+        // True from the magnify Started we own until its MagnifyEnded: the
+        // wheel stays suppressed even when the adapter aborts early (a tool
+        // took the gesture or the pointer left), because the physical
+        // magnify keeps sending events until it ends.
+        private bool _touchPadMagnifyInFlight;
         private bool _suppressZoomSync;
         private bool _releasingPinchCaptures;
         private int _remainingContactsAfterPinch;
@@ -569,8 +574,7 @@ namespace Fujify.Views
             // No contact survives leaving the tree: a stale entry would block
             // the next gesture.
             _pinchContacts.Clear();
-            _pinchSession = null;
-            ResetTouchPadPinch();
+            DiscardPinchState();
             _gestureOwner.Reset();
             _remainingContactsAfterPinch = 0;
             _boundVm?.SuspendViewportHost("view hidden");
@@ -703,7 +707,7 @@ namespace Fujify.Views
             _lastRefHeight = 0;
             _lastLayoutCompact = null;
             _pendingSpotSourcePt = null;
-            ResetTouchPadPinch();
+            DiscardPinchState();
             if (_previewImage != null)
             {
                 _previewImage.RenderTransform = null;
@@ -720,6 +724,9 @@ namespace Fujify.Views
             if (e.PropertyName is nameof(PhotoEditorViewModel.SelectedPhoto))
             {
                 _pendingSpotSourcePt = null;
+                // A pending pinch belongs to the previous photo: drop it
+                // without flushing its stale start zoom/reference dims.
+                DiscardPinchState();
                 if (_previewImage != null)
                 {
                     _previewImage.RenderTransform = null;
@@ -1581,20 +1588,19 @@ namespace Fujify.Views
             if (_viewportHost == null) return;
             if (!TryBeginTouchPadPinch(e)) return;
             _touchPadPinchOrigin = e.GetPosition(_viewportHost);
+            _touchPadMagnifyInFlight = true;
             e.Handled = true;
         }
 
         private void Viewport_TouchPadMagnify(object? sender, PointerDeltaEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null) return;
-            if (!_touchPadPinch.IsActive)
-            {
-                // Some backends report phase None: deltas without a Started.
-                // Never resurrect a finished gesture from a late delta.
-                if (_touchPadPinch.HasEnded) return;
-                if (!TryBeginTouchPadPinch(e)) return;
-                _touchPadPinchOrigin = e.GetPosition(_viewportHost);
-            }
+            // Begin only on PointerTouchPadGestureMagnifyStarted: Avalonia's
+            // gesture tracker raises MagnifyEnded only for a gesture it saw
+            // start, so a lazily begun phase-None delta stream could never be
+            // ended (stuck session, permanently swallowed wheel). None-phase
+            // deltas are ignored and left unhandled.
+            if (!_touchPadPinch.IsActive) return;
 
             if (_touchPadPinch.ShouldAbort(IsToolGestureActive, IsPointerOverViewport(e)))
             {
@@ -1647,14 +1653,19 @@ namespace Fujify.Views
 
         private void Viewport_TouchPadMagnifyEnded(object? sender, PointerTouchPadGestureEndedEventArgs e)
         {
-            if (!_touchPadPinch.IsActive) return;
+            bool wasInFlight = _touchPadMagnifyInFlight;
+            _touchPadMagnifyInFlight = false;
+            if (!_touchPadPinch.IsActive)
+            {
+                if (wasInFlight) e.Handled = true;
+                return;
+            }
             e.Handled = true;
             EndTouchPadPinch();
         }
 
-        /// <summary>Shared begin decision for the Started event and the lazy
-        /// phase-None delta. The adapter owns the policy; the view supplies
-        /// the current facts.</summary>
+        /// <summary>Begin decision for the magnify Started event. The adapter
+        /// owns the policy; the view supplies the current facts.</summary>
         private bool TryBeginTouchPadPinch(PointerEventArgs e)
         {
             if (_boundVm == null || _viewportHost == null) return false;
@@ -1703,6 +1714,17 @@ namespace Fujify.Views
             _touchPadPinch.Reset();
             _touchPadPinchOrigin = null;
             _touchPadPinchOwnsSession = false;
+            _touchPadMagnifyInFlight = false;
+        }
+
+        /// <summary>Drops a pending pinch and the trackpad gesture without
+        /// flushing: the photo (or the whole view model) they belonged to is
+        /// gone, so their latched start zoom and reference dims are stale.</summary>
+        private void DiscardPinchState()
+        {
+            if (_pinchSession is { IsActive: true }) _pinchSession.TryEnd(out _);
+            _pinchSession = null;
+            ResetTouchPadPinch();
         }
 
         /// <summary>Applies a pinch target as the pending view: the pump
@@ -1958,10 +1980,11 @@ namespace Fujify.Views
 
         private void Viewport_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
         {
-            if (_touchPadPinch.ShouldSuppressWheel)
+            if (_touchPadPinch.ShouldSuppressWheel || _touchPadMagnifyInFlight)
             {
-                // A trackpad magnify is in flight: an interleaved scroll must
-                // not zoom or pan a second time.
+                // A trackpad magnify is in flight (even if the adapter already
+                // aborted): an interleaved scroll must not zoom or pan a
+                // second time.
                 e.Handled = true;
                 return;
             }
