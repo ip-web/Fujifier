@@ -4888,9 +4888,6 @@ namespace Fujify.ViewModels
         private float _interactiveDraftScale = 1.0f;
         private int _interactiveSlowStreak;
         private volatile bool _interactiveNeedsFullSettle;
-        // Area 2: the film section when the drag began, so the draft can tell
-        // a drag that moves the spatial glow from one that does not.
-        private volatile FilmEffectsSettings? _dragStartFilm;
         private readonly WriteableBitmap?[] _dragWbPool = new WriteableBitmap?[2];
         private int _dragWbIdx;
         private readonly WriteableBitmap?[] _settleWbPool = new WriteableBitmap?[2];
@@ -4901,7 +4898,6 @@ namespace Fujify.ViewModels
             _isExplicitSliderDrag = true;
             _interactiveDraftScale = 1.0f;
             _interactiveSlowStreak = 0;
-            _dragStartFilm = SelectedPhoto?.EditParameters.Film.Clone();
             BeginHostDragTracking();
             // The user took over: no speculative warm may start or keep
             // holding the engine while the drag frames are drawn.
@@ -4936,7 +4932,6 @@ namespace Fujify.ViewModels
                 }
                 NoteIdleWarmActivity(abortHostWarm: false);
             }
-            _dragStartFilm = null;
             if (ViewportDiagnostics.Enabled)
             {
                 ViewportDiagnostics.InteractiveEdit(
@@ -5282,49 +5277,6 @@ namespace Fujify.ViewModels
             try { cts?.Cancel(); } catch { }
         }
 
-        /// <summary>
-        /// Area 2: whether the interactive draft must skip the film glow.
-        /// While an explicit drag moves the film's spatial block (the
-        /// halation or diffusion amounts, or their shaping fields), the
-        /// half-resolution glow pass costs more than the rest of the draft,
-        /// so the draft keeps only the pointwise white-balance crossover and
-        /// the debounced full settle paints the glow. A drag that leaves the
-        /// spatial block alone (for example exposure under an existing halo)
-        /// keeps the glow, as before.
-        /// </summary>
-        private bool ShouldDropFilmGlowFromDraft(FilmEffectsSettings film)
-        {
-            FilmEffectsSettings? start = _dragStartFilm;
-            if (!_isExplicitSliderDrag || start == null) return false;
-            if (film.HalationAmount <= 0f && film.DiffusionAmount <= 0f) return false;
-            return !SameFilmSpatial(start, film);
-        }
-
-        private static bool SameFilmSpatial(FilmEffectsSettings a, FilmEffectsSettings b) =>
-            Near(a.HalationAmount, b.HalationAmount) &&
-            Near(a.HalationThreshold, b.HalationThreshold) &&
-            Near(a.HalationRadius, b.HalationRadius) &&
-            Near(a.HalationTint, b.HalationTint) &&
-            Near(a.HalationCore, b.HalationCore) &&
-            Near(a.DiffusionAmount, b.DiffusionAmount) &&
-            Near(a.DiffusionThreshold, b.DiffusionThreshold) &&
-            Near(a.DiffusionRadius, b.DiffusionRadius) &&
-            Near(a.DiffusionRolloff, b.DiffusionRolloff) &&
-            Near(a.DiffusionMidLift, b.DiffusionMidLift) &&
-            a.DiffusionReuseHalation == b.DiffusionReuseHalation;
-
-        private static bool Near(float a, float b) => MathF.Abs(a - b) < 1e-4f;
-
-        /// <summary>The draft's own copy with the two glow amounts off; the
-        /// crossover and every shaping field stay as the edit has them.</summary>
-        private static RawEditParameters WithoutFilmGlow(RawEditParameters edit)
-        {
-            RawEditParameters draft = edit.Clone();
-            draft.Film.HalationAmount = 0f;
-            draft.Film.DiffusionAmount = 0f;
-            return draft;
-        }
-
         private void RunInteractiveDraftLoop(CancellationTokenSource cts)
         {
             var ct = cts.Token;
@@ -5350,13 +5302,6 @@ namespace Fujify.ViewModels
                     long gen = Interlocked.Read(ref _renderGeneration);
                     long viewEpoch = Volatile.Read(ref _viewportEpoch);
                     var snapshot = photo.EditParameters.Clone();
-                    // Area 2: the draft edit is a copy; the drag's edit and the
-                    // catalog are never touched. The glow is dropped only while
-                    // the drag moves the film's spatial block.
-                    bool filmGlowDropped = ShouldDropFilmGlowFromDraft(snapshot.Film);
-                    RawEditParameters draftEdit = filmGlowDropped
-                        ? WithoutFilmGlow(snapshot)
-                        : snapshot;
                     bool compare = IsComparingOriginal;
                     string? overlayMaskId = !compare ? GetActiveMaskOverlayId() : null;
                     var visualizePointColor = !compare ? GetVisualizePointColorTarget() : null;
@@ -5438,7 +5383,7 @@ namespace Fujify.ViewModels
                             });
                         }
                         var roiFrame = _renderEngineSeam.RenderPreviewAsync(
-                            roiImage, draftEdit, baseLift, asShotK, asShotTint, roiRequest,
+                            roiImage, snapshot, baseLift, asShotK, asShotTint, roiRequest,
                             ct).GetAwaiter().GetResult();
                         var rendered = roiFrame.ToRenderedPhotoResult();
                         sw.Stop();
@@ -5533,7 +5478,7 @@ namespace Fujify.ViewModels
                             });
                         }
                         var draftFrame = _renderEngineSeam.RenderPreviewAsync(
-                            draftImage, draftEdit, baseLift, asShotK, asShotTint, draftRequest,
+                            draftImage, snapshot, baseLift, asShotK, asShotTint, draftRequest,
                             ct).GetAwaiter().GetResult();
                         var rendered = draftFrame.ToRenderedPhotoResult();
                         sw.Stop();
@@ -5552,7 +5497,7 @@ namespace Fujify.ViewModels
                         {
                             _interactiveSlowStreak = 0;
                         }
-                        _interactiveNeedsFullSettle = filmGlowDropped || usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
+                        _interactiveNeedsFullSettle = usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
 
                         if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen ||
                             Volatile.Read(ref _viewportEpoch) != viewEpoch) break;
