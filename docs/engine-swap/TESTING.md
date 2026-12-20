@@ -3135,3 +3135,46 @@ either clear that or record the new failure.
   line `... from os-proc-available`, drag sliders, pinch around a detail, lift
   one finger and pan without a jump, and open a 60 MP RAW without a memory
   kill.
+## Apple gestures (macOS trackpad, iOS touch)
+
+Avalonia reports the two-finger gesture differently per platform, so the
+editor has two pinch sources feeding one focal session:
+
+- **macOS trackpad pinch** arrives as `PointerTouchPadGestureMagnifyStarted` ->
+  `PointerTouchPadGestureMagnify` (`PointerDeltaEventArgs`, `Delta.X ==
+  Delta.Y == NSEvent.magnification`, an INCREMENTAL delta) ->
+  `PointerTouchPadGestureMagnifyEnded`, on a mouse pointer. It is neither
+  `Pinch` (that recognizer requires touch/pen contacts) nor Ctrl+wheel.
+  `ViewportTouchPadPinch` folds the deltas into the cumulative scale
+  `ViewportPinchSession` expects (product of `1 + delta`, clamped, sub-threshold
+  jitter carried until it adds up) and the view feeds the same focal apply/end
+  path. It begins only on the `Started` event: a phase-None delta stream is
+  ignored, because Avalonia raises `MagnifyEnded` only for a gesture it saw
+  start. The wheel handler is suppressed from `Started` to `MagnifyEnded` (even
+  when the adapter aborts early), so interleaved scroll cannot zoom twice. The
+  adapter refuses to begin during a touch pinch or a modal tool drag, and ends
+  if a tool becomes active mid-gesture.
+- **macOS two-finger scroll** stays `PointerWheelChanged`: over the viewport it
+  zooms (Cmd/Ctrl or Alt pans), over panels it scrolls them.
+- **iOS touch pinch** keeps the existing `PinchGestureRecognizer` ->
+  `Viewport_Pinch` path (touch/pen contacts, cumulative `Scale`). Remaining
+  UIKit behavior is documented, not worked around: system edge gestures
+  (back/home/app switcher) are OS-owned; three-finger undo is the OS/text-input
+  undo gesture and is not handled by Fujify; palm rejection is the OS's.
+
+Manual checklist (not run in this environment; real trackpad hardware is
+UNVERIFIED):
+
+1. macOS, open a photo: two-finger pinch in/out over the image zooms around the
+   cursor with one crisp settle on lift and no double zoom. This is the check
+   that proves the magnify path end to end.
+2. Pinch and scroll at the same time: the view must not zoom twice.
+3. Two-finger scroll over the image still zooms; over the inspector and
+   filmstrip it scrolls those panels.
+4. Cmd/Ctrl+scroll and Alt+scroll over the image still pan.
+5. Start a mask/spot/crop/brush drag, then pinch: the tool keeps the gesture and
+   the viewport does not move.
+6. Start a pinch over a panel and move over the image: nothing zooms.
+7. iOS device: pinch on the image zooms focally and settles; system edge swipes
+   still navigate the OS, not the viewport.
+8. Close or switch photo mid-pinch: no stuck zoom or pan.
