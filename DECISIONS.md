@@ -141,6 +141,11 @@ WB crossover stays live), and the 200 ms debounced settle paints the glow.
 A drag that leaves the spatial block alone keeps the glow. Trade-off: the
 halo is not live while its spatial controls are dragged; it lands at settle.
 
+Superseded by the GPU film stage: a film-spatial drag is now drawn by the
+viewport host on every interactive frame, and the CPU draft (used only when
+the host cannot draw) renders the whole film. The measurements above are why
+the GPU stage was built; the draft no longer drops the glow.
+
 ## D13 - The primary worktree had uncommitted platform edits
 
 `AGENTS.md`, `Directory.Build.props`, `Fujify.Android/AGENTS.md`,
