@@ -2,10 +2,20 @@
 
 The four optical/film effects the old engine carries — bleach bypass,
 matte fade, highlight diffusion and red halation — now exist on the
-GreyCard rail as well, with sliders in the editor for both engines.
+GreyCard rail as well, with sliders in the editor for both engines (two
+of them retired later; see the note below).
 `RawEditParameters` stays the single source of truth; the C# mapper
 writes the four native fields; the old engine renders them exactly as it
 did before.
+
+> **Retired controls (Stage 4).** The Highlight Diffusion and Halation
+> sliders are gone from the editor inspector (`DECISIONS.md` D14);
+> Bleach Bypass and Fade stay visible. The four fields are still
+> serialized, loaded and rendered exactly as this page describes, so old
+> edits and presets look the same - only those two sliders were retired.
+> Halation and diffusion are adjusted in the **Film Effects** block now
+> (the linear-light stage, `AREA2_FILM_EFFECTS.md`). This page remains
+> the historical record of the S41 stage.
 
 ## The old engine's formulas
 
