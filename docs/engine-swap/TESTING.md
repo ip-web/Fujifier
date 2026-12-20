@@ -2912,3 +2912,96 @@ env precedence and the session fallback. SMOKE
 0, 474.1 s. No `-All` gate was run. `test_files/` and the git-ignored
 native DLLs were copied into the worktree for the runs and are not
 committed.
+
+## Mobile GPU viewport and focal pinch (Android)
+
+Gate record, 2026-12-20, integration branch `feature/mobile-gpu-and-pinch`
+(merges `0de0695` for the GPU viewport and `6682141` for focal pinch), from
+master `35fcc7f`. No Rust vendor change, no C ABI version change.
+
+**Why mobile slider drags were slow.** The interactive slider path asks the
+GPU viewport host first (`TryScheduleHostDragFrame`); with no host it falls
+back to a CPU GreyCard develop per tick. `ViewportPlatformDefaults` resolved a
+never-chosen preference to Auto only on Windows x64, so Android (and iOS)
+never created the host. Android now resolves to Auto like Windows x64; iOS,
+macOS, Linux and Windows ARM64 keep the CPU preview. An explicit
+`ViewportRendering` setting and `FUJIFY_VIEWPORT_HOST` still win.
+
+**Status and diagnostics.** The desktop EXIF strip and the mobile EXIF
+capsule show `ViewportHostStatus`: `GPU: <adapter> · Vulkan · single-pass`
+(or `two-pass`), or `CPU: <reason>` (no adapter, software adapter, plan
+refusal, device failure, masks/retouch/geometry/compare/crop). On device that
+line distinguishes a Vulkan frame from a CPU fallback without a debugger.
+`FUJIFY_VIEWPORT_HOST=auto|gpu|two-pass|cpu` forces a mode; invalid values are
+ignored.
+
+**Adapter-driven source limit.** The mobile-only 26 MP / 80 MP source refusal
+is gone from the host. A developed source past the adapter's
+`max_texture_dimension_2d` is reduced by the smallest whole factor (box mean,
+aspect kept, never upscaled) before it is charged and uploaded, and the view
+is remapped by the exact factor (`zoom * factor`, `center / factor`). Only an
+absent/software adapter or a 2D side below the viewport minimum (2048) is
+refused. The native plan keeps its measured integrated-mobile 26 MP safety cap
+(Adreno 730: 24 MP in 2.6 s against the 10 s frame deadline); the Android
+interactive detail budget (192 MiB) keeps the full open under it.
+
+**Mobile memory budget.** On Android the viewport budget reads
+`/proc/meminfo` `MemAvailable` (GC memory info when unreadable) and claims
+`ViewportMemoryBudget.MobileSharedPoolFraction` (50 %) of the shared CPU/GPU
+pool instead of the desktop 87.5 %. Desktop numbers are unchanged; LRU
+eviction and the one-retry allocation path are untouched.
+
+**Android native build.** `pwsh scripts/build-greycard-ffi-android.ps1
+-Targets arm64-v8a,x86_64` now asks Cargo for the resolved wgpu feature tree of
+each Android target (`cargo tree -e features -i wgpu`) and fails before the
+compile when `vulkan` is absent. wgpu 30's default features include Vulkan, so
+this turns an implicit default into a checked contract. The produced .so
+contains `libvulkan.so`, `vkCreateInstance` and `wgpu_hal::vulkan` strings
+(arm64-v8a). With no Vulkan adapter the host falls back to the CPU preview and
+says so in the status; nothing throws.
+
+**Focal pinch-to-zoom.** The pure math is
+`ViewportFrameMath.TryComputeFocalPinch` (`FocalPinchInput`/`FocalPinchResult`):
+it anchors the image point under `ScaleOrigin`, clamps user zoom to 0.05..6
+(one-way when the gesture starts outside, so the first event is identity),
+normalizes the DPI, clamps the origin to the viewport, clamps the pan, snaps it
+to whole device pixels with the pan rule and clamps again. In the view, the
+pinch recognizer's capture is never released by `EndPan` or a tool end (only an
+element capture the viewport itself holds is released); the first `Pinch`
+latches the applied transform (never the fit flag), leaves fit once behind a
+zoom-sync guard, and each event only sets the pump target. The tick applies the
+matrix and notifies the ROI once; `PinchEnded` forces one final flush and one
+exact-frame request through the existing one-in-flight/latest-wins ROI lane.
+Lifting one finger re-arms pan on the remaining contact from its current point
+and pan (no jump). A `ViewportGestureOwner` and touch/pen contact tracking keep
+a second contact from starting, moving or ending a pan or tool drag, and a
+tunnel press suppresses pinch recognition while a modal tool owns the gesture.
+Known limitation: the view-model `ZoomLevel` clamps to 0.05..6 while a
+high-DPI fit zoom can exceed 6; the matrix is authoritative during the gesture
+and a later sync may step back to the clamped value.
+
+**Gate.** Debug win-x64 build 0 warnings / 0 errors. The named classes ran
+16/16 green with 0 skips (`ViewportFrameMathTests` 101,
+`ViewportPinchSessionTests` 34, `ViewportGestureOwnerTests` 5,
+`PhotoEditorTests` 65, `ViewportPresentationGateTests` 11,
+`PhotoEditorViewportFrameTests` 20, `GreyCardViewportHostTests` 76,
+`ViewportSourceLimitTests` 26, `ViewportMemoryBudgetTests` 29,
+`ViewportMemoryBudgetContractTests` 12, `GreyCardByteIdentityTests` 6 with the
+six hashes unchanged, plus `PhotoEditorViewportGreyCardTests`,
+`PhotoEditorZoomRegionTests`, `MultilingualLocalizationTests`,
+`StaticInstanceRatchetTests`, `SettingsPersistenceTests`). SMOKE
+`-Category Fast,Native -RequireNative -Serial`: 183 class runs in 693 s; 174
+were green and the 9 red ones were only missing
+`fotufilm_ffi.dll`/`spektrafilm_ffi.dll`. After
+`scripts/build-fotufilm-ffi-windows.ps1` and
+`scripts/build-spektrafilm-ffi-windows.ps1` those 9 ran green (45.3 s, 0 skips,
+strict native mode satisfied). `libgreycard_ffi.so` built for arm64-v8a and
+x86_64, and the Android APK built (0 warnings / 0 errors, 81.9 MB) with
+`lib/{arm64-v8a,x86_64}/libgreycard_ffi.so` inside.
+
+**Device checklist (not run: no Android device/emulator here).** Install the
+APK, open a RAW, confirm the capsule shows `GPU: … · Vulkan`, drag
+Exposure/Contrast/Halation for live smoothness, pinch in/out around a detail
+(the point under the fingers stays fixed), lift one finger and pan immediately
+(no jump), and confirm a crisp settle after the gesture. A device without a
+Vulkan adapter must show `CPU: …` and keep the editor usable.
