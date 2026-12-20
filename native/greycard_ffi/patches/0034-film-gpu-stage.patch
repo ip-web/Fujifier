@@ -1,5 +1,5 @@
 diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
-index 83de244..f6a4680 100644
+index 6a43c23..48c3678 100644
 --- a/greycard-master/crates/greycard-render/src/finish.rs
 +++ b/greycard-master/crates/greycard-render/src/finish.rs
 @@ -156,6 +156,18 @@ impl FilmPlan {
@@ -44,7 +44,7 @@ index 83de244..f6a4680 100644
      let ws = 1.0 - smoothstep(-2.0, 0.0, u);
 diff --git a/greycard-master/crates/greycard-viewport/src/film.wgsl b/greycard-master/crates/greycard-viewport/src/film.wgsl
 new file mode 100644
-index 0000000..a4193de
+index 0000000..451883d
 --- /dev/null
 +++ b/greycard-master/crates/greycard-viewport/src/film.wgsl
 @@ -0,0 +1,169 @@
@@ -218,7 +218,7 @@ index 0000000..a4193de
 +    return vec4<f32>(g, 1.0);
 +}
 diff --git a/greycard-master/crates/greycard-viewport/src/render/draw.rs b/greycard-master/crates/greycard-viewport/src/render/draw.rs
-index 1fdc970..c6b156e 100644
+index ac9b830..5511d7a 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/draw.rs
 +++ b/greycard-master/crates/greycard-viewport/src/render/draw.rs
 @@ -212,6 +212,20 @@ struct Params {
@@ -453,10 +453,10 @@ index 1fdc970..c6b156e 100644
          // one already held is reused when it is the same size: only the
 diff --git a/greycard-master/crates/greycard-viewport/src/render/film.rs b/greycard-master/crates/greycard-viewport/src/render/film.rs
 new file mode 100644
-index 0000000..3626444
+index 0000000..8248a58
 --- /dev/null
 +++ b/greycard-master/crates/greycard-viewport/src/render/film.rs
-@@ -0,0 +1,709 @@
+@@ -0,0 +1,710 @@
 +//! The linear-light film stage on the GPU: the halation and diffusion
 +//! glows, at half of each side, and the region they are valid over.
 +//! `greycard_render::finish::film_glow` is the reference and
@@ -1038,7 +1038,8 @@ index 0000000..3626444
 +                halation,
 +                ping,
 +            );
-+        }        self.draws += 1;
++        }
++        self.draws += 1;
 +        queue.submit(Some(encoder.finish()));
 +        self.held = Some(Held {
 +            key,
@@ -1168,10 +1169,10 @@ index 0000000..3626444
 +}
 diff --git a/greycard-master/crates/greycard-viewport/src/render/film_tests.rs b/greycard-master/crates/greycard-viewport/src/render/film_tests.rs
 new file mode 100644
-index 0000000..fa26008
+index 0000000..2e35907
 --- /dev/null
 +++ b/greycard-master/crates/greycard-viewport/src/render/film_tests.rs
-@@ -0,0 +1,819 @@
+@@ -0,0 +1,875 @@
 +// The film stage's tests: a neutral plan is the frame bit for bit and
 +// draws nothing, a region-limited glow is the full-source one with a
 +// highlight at the region's edge, a pan keeps the glow while a film or
@@ -1656,6 +1657,62 @@ index 0000000..fa26008
 +    assert_eq!(split.film.allocations(), 2, "the planes were made again");
 +}
 +
++/// A sequence of film edits at one fixed view redraws the glow into the
++/// planes it already holds: the film draws grow, while the glow planes, the
++/// pass A intermediate and the read-back staging buffer are each made once.
++/// This is the live-drag shape: every tick is a new film plan, none of them
++/// is a new allocation.
++#[test]
++fn film_edits_at_a_fixed_view_reuse_their_planes_and_readback() {
++    let Some((device, queue)) = crate::testing::device("the film's allocation check") else {
++        return;
++    };
++    let image = half_rounded(&scene(320, 240, Some((120, 120))));
++    let (tw, th) = (80u32, 60u32);
++    let mut split = Renderer::new(&device, &queue);
++    split.upload(&Halves::from_image(&image, None));
++    let mut edit = film_edit();
++
++    // The first film edit draws and reads back once: one set of glow
++    // planes, one pass A intermediate, one staging buffer.
++    let (target, _) = split
++        .render_split(tw, th, &view_of(&image, &edit))
++        .expect("the split takes the view");
++    let _ = read(&split, &target);
++    assert_eq!(split.film_draws(), 1, "the first film drew");
++    assert_eq!(split.film.allocations(), 1, "the planes were made once");
++    assert_eq!(split.pass_a_allocations(), 1, "the intermediate was made once");
++    assert_eq!(split.readback_allocations(), 1, "the staging buffer was made once");
++    let memory = split.film_memory();
++
++    // Every following edit is a new plan at the same view: the glow draws
++    // again into the same planes, and neither the intermediate nor the
++    // read-back buffer is made again.
++    for (i, amount) in [0.15f32, 0.25, 0.35, 0.45].into_iter().enumerate() {
++        edit.film.halation_amount = amount;
++        edit.film.diffusion_amount = 1.0 - amount;
++        let pass_a = split.split_a_draws();
++        let (target, _) = split
++            .render_split(tw, th, &view_of(&image, &edit))
++            .expect("the split takes the view");
++        let _ = read(&split, &target);
++        assert_eq!(
++            split.film_draws(),
++            2 + i as u64,
++            "a film edit draws the glow again"
++        );
++        assert_eq!(split.film.allocations(), 1, "no glow planes for a new plan");
++        assert_eq!(split.pass_a_allocations(), 1, "the intermediate was reused");
++        assert_eq!(
++            split.readback_allocations(),
++            1,
++            "the read-back buffer was reused"
++        );
++        assert_eq!(split.film_memory(), memory, "the held planes are unchanged");
++        assert!(split.split_a_draws() > pass_a, "the film edit redrew pass A");
++    }
++}
++
 +/// Every effect on every case picture against the CPU finish, in 8-bit code
 +/// values: the worst sample within [`PARITY_MAX`] and the mean within
 +/// [`PARITY_MEAN`]. A black frame is unchanged by all of them (the mask is
@@ -1992,7 +2049,7 @@ index 0000000..fa26008
 +    }
 +}
 diff --git a/greycard-master/crates/greycard-viewport/src/render/mod.rs b/greycard-master/crates/greycard-viewport/src/render/mod.rs
-index a0dc123..7099a29 100644
+index 25df6d9..c0c80ea 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/mod.rs
 +++ b/greycard-master/crates/greycard-viewport/src/render/mod.rs
 @@ -20,6 +20,9 @@ use greycard_gpu::wgpu as gpu;
@@ -2105,7 +2162,7 @@ index a0dc123..7099a29 100644
              #[cfg(test)]
              readback_allocs: std::sync::atomic::AtomicU64::new(0),
 diff --git a/greycard-master/crates/greycard-viewport/src/render/scopes.rs b/greycard-master/crates/greycard-viewport/src/render/scopes.rs
-index ac35811..a2d61bc 100644
+index 89d775a..42b4d43 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/scopes.rs
 +++ b/greycard-master/crates/greycard-viewport/src/render/scopes.rs
 @@ -669,6 +669,9 @@ impl Renderer {
@@ -2119,7 +2176,7 @@ index ac35811..a2d61bc 100644
          let bytes = (taken.scope.bin_count() * 4) as u64;
          self.queue.write_buffer(
 diff --git a/greycard-master/crates/greycard-viewport/src/viewport.wgsl b/greycard-master/crates/greycard-viewport/src/viewport.wgsl
-index ffdb3a9..aabadb7 100644
+index 2b67d97..dee70d5 100644
 --- a/greycard-master/crates/greycard-viewport/src/viewport.wgsl
 +++ b/greycard-master/crates/greycard-viewport/src/viewport.wgsl
 @@ -293,6 +293,19 @@ struct Params {

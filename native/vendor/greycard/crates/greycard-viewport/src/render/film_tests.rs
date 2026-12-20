@@ -482,6 +482,62 @@ fn a_pan_keeps_the_film_glow_and_a_film_change_draws_it() {
     assert_eq!(split.film.allocations(), 2, "the planes were made again");
 }
 
+/// A sequence of film edits at one fixed view redraws the glow into the
+/// planes it already holds: the film draws grow, while the glow planes, the
+/// pass A intermediate and the read-back staging buffer are each made once.
+/// This is the live-drag shape: every tick is a new film plan, none of them
+/// is a new allocation.
+#[test]
+fn film_edits_at_a_fixed_view_reuse_their_planes_and_readback() {
+    let Some((device, queue)) = crate::testing::device("the film's allocation check") else {
+        return;
+    };
+    let image = half_rounded(&scene(320, 240, Some((120, 120))));
+    let (tw, th) = (80u32, 60u32);
+    let mut split = Renderer::new(&device, &queue);
+    split.upload(&Halves::from_image(&image, None));
+    let mut edit = film_edit();
+
+    // The first film edit draws and reads back once: one set of glow
+    // planes, one pass A intermediate, one staging buffer.
+    let (target, _) = split
+        .render_split(tw, th, &view_of(&image, &edit))
+        .expect("the split takes the view");
+    let _ = read(&split, &target);
+    assert_eq!(split.film_draws(), 1, "the first film drew");
+    assert_eq!(split.film.allocations(), 1, "the planes were made once");
+    assert_eq!(split.pass_a_allocations(), 1, "the intermediate was made once");
+    assert_eq!(split.readback_allocations(), 1, "the staging buffer was made once");
+    let memory = split.film_memory();
+
+    // Every following edit is a new plan at the same view: the glow draws
+    // again into the same planes, and neither the intermediate nor the
+    // read-back buffer is made again.
+    for (i, amount) in [0.15f32, 0.25, 0.35, 0.45].into_iter().enumerate() {
+        edit.film.halation_amount = amount;
+        edit.film.diffusion_amount = 1.0 - amount;
+        let pass_a = split.split_a_draws();
+        let (target, _) = split
+            .render_split(tw, th, &view_of(&image, &edit))
+            .expect("the split takes the view");
+        let _ = read(&split, &target);
+        assert_eq!(
+            split.film_draws(),
+            2 + i as u64,
+            "a film edit draws the glow again"
+        );
+        assert_eq!(split.film.allocations(), 1, "no glow planes for a new plan");
+        assert_eq!(split.pass_a_allocations(), 1, "the intermediate was reused");
+        assert_eq!(
+            split.readback_allocations(),
+            1,
+            "the read-back buffer was reused"
+        );
+        assert_eq!(split.film_memory(), memory, "the held planes are unchanged");
+        assert!(split.split_a_draws() > pass_a, "the film edit redrew pass A");
+    }
+}
+
 /// Every effect on every case picture against the CPU finish, in 8-bit code
 /// values: the worst sample within [`PARITY_MAX`] and the mean within
 /// [`PARITY_MEAN`]. A black frame is unchanged by all of them (the mask is
