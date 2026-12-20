@@ -540,15 +540,17 @@ namespace Fujify.Tests
         /// reports. The old source guard refused the whole source when its
         /// long edge was past the adapter's texture side, though the viewport
         /// already reduces an over-side upload by the least whole factor that
-        /// fits. The full source must still reach the plan, which owns the
-        /// decision.
+        /// fits. The plan is asked about that reduced size (what the upload
+        /// will hold, so the native integrated-mobile cap sees the reduced
+        /// pixels), and the source still stays on the GPU.
         /// </summary>
         [Theory]
-        [InlineData(2, 8192)]   // discrete, the wgpu default device limit
-        [InlineData(2, 16384)]  // discrete, a D3D12-class adapter
-        [InlineData(1, 8192)]   // integrated, the wgpu default device limit
-        [InlineData(1, 16384)]  // integrated, an Apple/Vulkan-class adapter
-        public async Task A9504WideSourceStaysOnTheGpu(int typeCode, int maxTexture)
+        [InlineData(2, 8192, 4752, 3168)]   // discrete, the wgpu default device limit
+        [InlineData(2, 16384, 9504, 6336)]  // discrete, a D3D12-class adapter
+        [InlineData(1, 8192, 4752, 3168)]   // integrated, the wgpu default device limit
+        [InlineData(1, 16384, 9504, 6336)]  // integrated, an Apple/Vulkan-class adapter
+        public async Task A9504WideSourceStaysOnTheGpu(
+            int typeCode, int maxTexture, int plannedWidth, int plannedHeight)
         {
             var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
             api.Adapter = api.Adapter! with
@@ -565,10 +567,11 @@ namespace Fujify.Tests
                 Assert.NotNull(result.Frame);
                 Assert.Null(result.FallbackReason);
                 Assert.Null(host.FailedReason);
-                // The whole source is planned; nothing refuses it first.
+                // The plan is asked about the reduced size the upload holds,
+                // never the pre-reduction source.
                 Assert.Equal(1, api.PlanCalls);
-                Assert.Equal(9504u, api.LastPlanSourceWidth);
-                Assert.Equal(6336u, api.LastPlanSourceHeight);
+                Assert.Equal((uint)plannedWidth, api.LastPlanSourceWidth);
+                Assert.Equal((uint)plannedHeight, api.LastPlanSourceHeight);
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Equal(1, api.SetSourceCalls);
                 Assert.Equal(1, engine.ReadCalls);
@@ -647,6 +650,78 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task ThePlanIsAskedAboutTheReducedSourceNotTheOriginal()
+        {
+            // The fake plan mimics the native integrated-mobile 26 MP cap: it
+            // answers CPU for a source past it. 9504x6336 (60 MP) reduces to
+            // 3168x2112 (6.7 MP) on a 4096-side adapter, so the host must ask
+            // the plan about the reduced size; a pre-reduction query would
+            // answer CPU and lose the GPU path.
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with
+            {
+                Type = GreyCardNative.GreyCardViewportAdapterType.Integrated,
+                MaxTexture2d = 4096
+            };
+            api.Plan = (sourceWidth, sourceHeight, _) =>
+                (ulong)sourceWidth * sourceHeight >
+                    GreyCardViewportHost.IntegratedSourceCapPixels
+                    ? Plan(GreyCardNative.GreyCardViewportMode.Cpu,
+                        "source past the integrated mobile cap")
+                    : Plan(GreyCardNative.GreyCardViewportMode.SinglePass);
+            engine.MaxDevelopPixels = 64 * 1024;
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(host,
+                    Request(sourceWidth: 9504, sourceHeight: 6336), CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Null(host.FailedReason);
+                Assert.Equal(1, api.PlanCalls);
+                Assert.Equal(3168u, api.LastPlanSourceWidth);
+                Assert.Equal(2112u, api.LastPlanSourceHeight);
+                Assert.NotEqual(9504u, api.LastPlanSourceWidth);
+                Assert.NotEqual(6336u, api.LastPlanSourceHeight);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, api.RenderCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ANonMultipleReductionRemapsTheViewByTheExactFactor()
+        {
+            // 5001 wide on a 4096 adapter: factor 2, but the reduced width is
+            // 2501 (rounded up), so the width ratio is not exactly 1/2. The
+            // native reduce maps picture pixel p to p / 2, so the view must be
+            // remapped by 0.5, not by 2501/5001.
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(host,
+                    Request(sourceWidth: 5001, sourceHeight: 101, zoom: 0.5f,
+                        centerX: 1000f, centerY: 50f),
+                    CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(2501u, api.LastSourceWidth);
+                Assert.Equal(51u, api.LastSourceHeight);
+                // The exact factor: zoom / 0.5, centre * 0.5.
+                Assert.Equal(1f, api.LastZoom);
+                Assert.Equal(500f, api.LastCenterX);
+                Assert.Equal(25f, api.LastCenterY);
+                // The rounded width ratio would answer a different zoom.
+                float widthRatio = 2501f / 5001f;
+                Assert.NotEqual(0.5f, widthRatio);
+                Assert.NotEqual(0.5f / widthRatio, api.LastZoom);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
         public async Task ARefusedSinglePassIsRetriedOnceWithTwoPass()
         {
             var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
@@ -700,12 +775,100 @@ namespace Fujify.Tests
                 ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("not implemented", result.FallbackReason);
+                Assert.StartsWith("CPU: ", result.Status);
+                Assert.Contains("not implemented", result.Status);
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Empty(api.Live);
 
                 ViewportHostResult again = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(again.Frame);
+                Assert.Equal(result.FallbackReason, again.FallbackReason);
+                Assert.Equal(result.Status, again.Status);
+                Assert.StartsWith("CPU: ", again.Status);
                 Assert.Equal(1, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task AMissingOrAbsentAdapterLatchesTheCpuStatus(bool absent)
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Auto);
+            api.Adapter = absent ? api.Adapter! with { Present = false } : null;
+            try
+            {
+                ViewportHostResult first = await host.RenderAsync(
+                    Request(), CancellationToken.None);
+                Assert.Null(first.Frame);
+                Assert.False(string.IsNullOrWhiteSpace(first.FallbackReason));
+                Assert.Contains("no GPU adapter", first.FallbackReason);
+                Assert.StartsWith("CPU: ", first.Status);
+
+                // The failure latches: the second call neither queries the
+                // adapter again nor plans or creates anything.
+                ViewportHostResult second = await host.RenderAsync(
+                    Request(generation: 2), CancellationToken.None);
+                Assert.Null(second.Frame);
+                Assert.Equal(first.FallbackReason, second.FallbackReason);
+                Assert.Equal(first.Status, second.Status);
+                Assert.Equal(1, api.AdapterCalls);
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AnAdapterBelowTheMinimumTextureSideFallsBackWithTheTextureReason()
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 1024 };
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(
+                    Request(sourceWidth: 9504, sourceHeight: 6336),
+                    CancellationToken.None);
+
+                Assert.Null(result.Frame);
+                Assert.False(string.IsNullOrWhiteSpace(result.FallbackReason));
+                Assert.Contains("1024", result.FallbackReason);
+                Assert.Contains("2048", result.FallbackReason);
+                Assert.StartsWith("CPU: ", result.Status);
+                // Refused before any plan or device work.
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ASourcePastTheTextureSideIsReducedBeforeUpload()
+        {
+            // 5000 wide on a 4096 adapter: whole factor 2, so the upload is
+            // 2500 wide and the view's zoom/centre scale onto it.
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(
+                    host,
+                    Request(sourceWidth: 5000, sourceHeight: 100, zoom: 0.5f,
+                        centerX: 50f, centerY: 40f),
+                    CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(2500u, api.LastSourceWidth);
+                Assert.Equal(50u, api.LastSourceHeight);
+                // 2500 / 5000 = 0.5: the zoom doubles, the centre halves.
+                Assert.Equal(1f, api.LastZoom, 4);
+                Assert.Equal(25f, api.LastCenterX, 4);
+                Assert.Equal(20f, api.LastCenterY, 4);
             }
             finally { host.Dispose(); }
         }
@@ -1059,9 +1222,17 @@ namespace Fujify.Tests
                 ViewportPlatformDefaults.DefaultPreference(
                     ViewportPlatformOs.Linux, Architecture.X64));
             Assert.Equal(
-                ViewportRenderingPreference.Cpu,
+                ViewportRenderingPreference.Auto,
                 ViewportPlatformDefaults.DefaultPreference(
                     ViewportPlatformOs.Android, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Android, Architecture.X64));
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Android, Architecture.X86));
             Assert.Equal(
                 ViewportRenderingPreference.Cpu,
                 ViewportPlatformDefaults.DefaultPreference(
@@ -1102,6 +1273,11 @@ namespace Fujify.Tests
                     new AppSettings(), ViewportPlatformOs.Linux, Architecture.X64);
                 Assert.False(otherDefault.Enabled);
                 Assert.Equal(ViewportRenderingPreference.Cpu, otherDefault.Preference);
+
+                ViewportHostOptions androidDefault = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.Android, Architecture.Arm64);
+                Assert.True(androidDefault.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, androidDefault.Preference);
 
                 ViewportHostOptions explicitCpu = ViewportHostOptions.Resolve(
                     new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu },
@@ -2003,6 +2179,98 @@ namespace Fujify.Tests
                 Assert.Same(developed, api.LastSourceRgb!.Target);
             }
             finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ACachedReducedSourceKeepsItsFactorForTheViewRemap()
+        {
+            // A source past the adapter's texture side is reduced before it is
+            // stored; the entry carries the exact factor, so the next host that
+            // hits it remaps the view by 2 even though the reduced array now
+            // fits the adapter whole.
+            var probe = new FakeMemoryProbe
+            {
+                Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+            };
+            var cache = new ViewportSourceCache(16 * 1024 * 1024);
+            ViewportHostRequest request = Request(
+                sourceWidth: 5000, sourceHeight: 100, zoom: 0.5f,
+                centerX: 1000f, centerY: 50f);
+            string key = ViewportSourceCache.KeyFor(
+                "a", 5000, 100, 0f, GreyCardViewportHost.DevelopKey(request));
+
+            var api = new FakeApi();
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            var engine = new FakeEngine();
+            using (var first = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: probe, sourceCache: cache))
+            {
+                ViewportHostResult warmed = await WarmRenderAsync(
+                    first, request, CancellationToken.None);
+                Assert.NotNull(warmed.Frame);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(2500u, api.LastSourceWidth);
+                Assert.Equal(50u, api.LastSourceHeight);
+                Assert.Equal(1, cache.Count);
+                Assert.True(cache.TryGet(
+                    key, out _, out int cachedWidth, out int cachedHeight,
+                    out int cachedFactor));
+                Assert.Equal(2500, cachedWidth);
+                Assert.Equal(50, cachedHeight);
+                Assert.Equal(2, cachedFactor);
+            }
+
+            var secondApi = new FakeApi();
+            secondApi.Adapter = secondApi.Adapter! with { MaxTexture2d = 4096 };
+            var secondEngine = new FakeEngine();
+            using (var second = new GreyCardViewportHost(
+                secondApi, secondEngine, preferTwoPass: false,
+                ViewportRenderingPreference.Gpu, memoryBudgetBytes: 0,
+                session: new ViewportSessionSafety(), memoryProbe: probe,
+                sourceCache: cache))
+            {
+                ViewportHostResult hit = await WarmRenderAsync(
+                    second, request, CancellationToken.None);
+
+                Assert.NotNull(hit.Frame);
+                // The cached reduced array is uploaded: no second develop.
+                Assert.Equal(0, secondEngine.ReadCalls);
+                Assert.Equal(2, cache.Hits);
+                Assert.Equal(2500u, secondApi.LastSourceWidth);
+                Assert.Equal(50u, secondApi.LastSourceHeight);
+                // The stored exact factor 2: zoom doubles, centre halves.
+                Assert.Equal(1f, secondApi.LastZoom);
+                Assert.Equal(500f, secondApi.LastCenterX);
+                Assert.Equal(25f, secondApi.LastCenterY);
+            }
+
+            // A smaller adapter cannot hold the cached array: the entry is not
+            // reused with a composed factor, the source is developed afresh
+            // and reduced by this adapter's own factor 3.
+            var thirdApi = new FakeApi();
+            thirdApi.Adapter = thirdApi.Adapter! with { MaxTexture2d = 2048 };
+            var thirdEngine = new FakeEngine();
+            using (var third = new GreyCardViewportHost(
+                thirdApi, thirdEngine, preferTwoPass: false,
+                ViewportRenderingPreference.Gpu, memoryBudgetBytes: 0,
+                session: new ViewportSessionSafety(), memoryProbe: probe,
+                sourceCache: cache))
+            {
+                ViewportHostResult fresh = await WarmRenderAsync(
+                    third, request, CancellationToken.None);
+
+                Assert.NotNull(fresh.Frame);
+                Assert.Equal(1, thirdEngine.ReadCalls); // developed fresh
+                Assert.Equal(1667u, thirdApi.LastSourceWidth);
+                Assert.Equal(34u, thirdApi.LastSourceHeight);
+                // Factor 3, not the cached 2 composed with 2.
+                Assert.Equal(1.5f, thirdApi.LastZoom);
+                Assert.Equal(1000f / 3f, thirdApi.LastCenterX, 4);
+                Assert.Equal(50f / 3f, thirdApi.LastCenterY, 4);
+                Assert.NotEqual(2f, thirdApi.LastZoom);
+            }
         }
     }
 }

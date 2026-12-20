@@ -89,11 +89,17 @@ namespace Fujify.Services.PhotoEditor
     /// discrete  : budget = GPU side + CPU side
     /// integrated: GPU and CPU share the same RAM, so
     ///             budget = 87.5% of min(GPU available, system available)
+    /// mobile    : the same formulas with 50% in place of 87.5%: a phone's
+    ///             CPU and GPU share one pool, and the rest of the app,
+    ///             the OS and the other processes need the majority of it
     /// </code>
     ///
     /// There is no fixed upper cap on desktop: a big GPU gets a big
     /// budget. The mobile source caps (<c>IntegratedSourceCapPixels</c>,
-    /// <c>GeneralSourceCapPixels</c>) are unchanged and independent.
+    /// <c>GeneralSourceCapPixels</c>) are no longer applied by the host: the
+    /// adapter's 2D texture side is the source limit and oversized sources
+    /// are reduced (<see cref="ViewportSourceLimit"/>), while only the native
+    /// plan keeps its own integrated-mobile safety cap.
     /// When neither number is known (an old OS, a refused query) the old
     /// fixed defaults remain the last resort so behaviour never regresses
     /// silently.
@@ -104,6 +110,15 @@ namespace Fujify.Services.PhotoEditor
         /// claim. The task's 85-90% band; the rest is left to the driver,
         /// the compositor and the rest of the process.</summary>
         internal const double GpuAvailableFraction = 0.875;
+
+        /// <summary>The share of the shared CPU/GPU pool the viewport may
+        /// claim on a mobile device. A phone has one pool for everything and
+        /// no separate VRAM: the editor's decode, the native engine, the
+        /// preview bitmaps, the OS and the other apps all live in it, so half
+        /// is the conservative share (the desktop 87.5% assumes a dedicated
+        /// adapter budget the OS already isolated). It is a fraction, not a
+        /// cap: it scales with what the device reports available.</summary>
+        internal const double MobileSharedPoolFraction = 0.5;
 
         /// <summary>Tunable: the share of available system RAM the CPU-side
         /// viewport copies may claim (one developed 60 MP float source is
@@ -129,12 +144,14 @@ namespace Fujify.Services.PhotoEditor
 
         internal static long Compute(
             ViewportMemorySnapshot snapshot,
-            GreyCardViewportAdapterType adapterType)
+            GreyCardViewportAdapterType adapterType,
+            bool mobile = false)
         {
             double gpuAvailable = GpuAvailable(snapshot);
             double systemAvailable = snapshot.HasSystemAvailable
                 ? snapshot.SystemAvailableBytes
                 : 0;
+            double gpuFraction = mobile ? MobileSharedPoolFraction : GpuAvailableFraction;
 
             if (adapterType == GreyCardViewportAdapterType.Integrated)
             {
@@ -149,11 +166,11 @@ namespace Fujify.Services.PhotoEditor
                 {
                     pool = Math.Max(gpuAvailable, systemAvailable);
                 }
-                return pool <= 0 ? 0 : (long)(pool * GpuAvailableFraction);
+                return pool <= 0 ? 0 : (long)(pool * gpuFraction);
             }
 
             double total =
-                gpuAvailable * GpuAvailableFraction +
+                gpuAvailable * gpuFraction +
                 systemAvailable * SystemAvailableFraction;
             return total <= 0 ? 0 : (long)total;
         }
@@ -176,11 +193,12 @@ namespace Fujify.Services.PhotoEditor
         /// on an integrated one.</summary>
         internal static long ComputeCpuSide(
             ViewportMemorySnapshot snapshot,
-            GreyCardViewportAdapterType adapterType)
+            GreyCardViewportAdapterType adapterType,
+            bool mobile = false)
         {
             if (adapterType == GreyCardViewportAdapterType.Integrated)
             {
-                return Compute(snapshot, adapterType);
+                return Compute(snapshot, adapterType, mobile);
             }
             return snapshot.HasSystemAvailable
                 ? (long)(snapshot.SystemAvailableBytes * SystemAvailableFraction)
@@ -196,9 +214,12 @@ namespace Fujify.Services.PhotoEditor
     /// <summary>
     /// Stage 4a: the production memory source. Windows reads the DXGI
     /// adapter budget (matched to the adapter the viewport reports) and
-    /// <c>GlobalMemoryStatusEx</c>; elsewhere the available system memory
-    /// comes from <see cref="GC.GetGCMemoryInfo"/> and the GPU side from
-    /// the platform's best effort (Linux DRM sysfs, nothing on macOS).
+    /// <c>GlobalMemoryStatusEx</c>; Android reads <c>/proc/meminfo</c>'s
+    /// <c>MemAvailable</c> (the kernel's own estimate of what a new
+    /// allocation can take, the right number for a shared phone pool);
+    /// elsewhere the available system memory comes from
+    /// <see cref="GC.GetGCMemoryInfo"/> and the GPU side from the platform's
+    /// best effort (Linux DRM sysfs, nothing on macOS or Android).
     /// </summary>
     internal sealed class ViewportMemoryProbe : IViewportMemoryProbe
     {
@@ -218,6 +239,15 @@ namespace Fujify.Services.PhotoEditor
                         ? "dxgi"
                         : result.DedicatedVideoMemory > 0 ? "dxgi-desc" : "system",
                     result.DedicatedVideoMemory);
+            }
+            if (OperatingSystem.IsAndroid())
+            {
+                // A phone has no adapter budget query: one shared pool, and
+                // the kernel's MemAvailable is the honest view of it.
+                long memAvailable = AndroidMemory.AvailableBytes(File.ReadAllText);
+                return memAvailable > 0
+                    ? new ViewportMemorySnapshot(0, 0, memAvailable, "meminfo")
+                    : new ViewportMemorySnapshot(0, 0, SystemAvailableBytes(), "system");
             }
             if (OperatingSystem.IsLinux())
             {
@@ -239,6 +269,11 @@ namespace Fujify.Services.PhotoEditor
             {
                 return WindowsVideoMemory.AvailablePhysicalBytes();
             }
+            if (OperatingSystem.IsAndroid())
+            {
+                long memAvailable = AndroidMemory.AvailableBytes(File.ReadAllText);
+                if (memAvailable > 0) return memAvailable;
+            }
             try
             {
                 GCMemoryInfo info = GC.GetGCMemoryInfo();
@@ -247,6 +282,62 @@ namespace Fujify.Services.PhotoEditor
             catch (Exception ex)
             {
                 Debug.WriteLine($"[ViewportMemoryProbe] GC memory info failed: {ex.Message}");
+                return 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The Android available-memory source: <c>/proc/meminfo</c>'s
+    /// <c>MemAvailable</c> line (kB, 1024 bytes each), the kernel's estimate
+    /// of memory a new allocation can use without swapping. It is read
+    /// through a delegate so the parser is testable without the device; a
+    /// missing or malformed line answers 0 and the caller falls back to
+    /// <see cref="GC.GetGCMemoryInfo"/>.
+    /// </summary>
+    internal static class AndroidMemory
+    {
+        internal const string MemInfoPath = "/proc/meminfo";
+
+        internal static long ParseMemAvailable(string? memInfo)
+        {
+            if (string.IsNullOrEmpty(memInfo)) return 0;
+            foreach (string line in memInfo.Split('\n'))
+            {
+                if (!line.StartsWith("MemAvailable:", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                string rest = line["MemAvailable:".Length..].Trim();
+                // "123456 kB": the number is the first field, whatever the
+                // padding between the two.
+                string[] fields = rest.Split(
+                    (char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                string number = fields.Length > 0 ? fields[0] : rest;
+                if (!long.TryParse(
+                        number, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                        out long kilobytes) || kilobytes <= 0)
+                {
+                    return 0;
+                }
+                // The kernel prints kB: 1024 bytes, not 1000.
+                return kilobytes > long.MaxValue / 1024
+                    ? 0
+                    : kilobytes * 1024;
+            }
+            return 0;
+        }
+
+        internal static long AvailableBytes(Func<string, string> read)
+        {
+            try
+            {
+                return ParseMemAvailable(read(MemInfoPath));
+            }
+            catch (Exception ex) when (
+                ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Debug.WriteLine($"[AndroidMemory] {MemInfoPath} is unreadable: {ex.Message}");
                 return 0;
             }
         }
