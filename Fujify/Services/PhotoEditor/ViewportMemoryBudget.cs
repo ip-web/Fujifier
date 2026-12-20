@@ -239,13 +239,11 @@ namespace Fujify.Services.PhotoEditor
             // iOS: os_proc_available_memory is the process's own headroom
             // before jetsam, the only honest pool figure here (see
             // IosMemory). It is queried once per Query; 0 (an app extension,
-            // a missing symbol) keeps the GC fallback below.
+            // a missing symbol) keeps the GC figure as the fallback.
             if (OperatingSystem.IsIOS())
             {
                 long processAvailable = IosMemory.AvailableBytes();
-                return processAvailable > 0
-                    ? new ViewportMemorySnapshot(0, 0, processAvailable, "os-proc-available")
-                    : new ViewportMemorySnapshot(0, 0, SystemAvailableBytes(), "system");
+                return IosMemory.Snapshot(processAvailable, SystemAvailableBytes());
             }
             long systemAvailable = SystemAvailableBytes();
             if (OperatingSystem.IsWindows())

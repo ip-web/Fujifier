@@ -40,11 +40,11 @@ namespace Fujify.Services.PhotoEditor
     /// library name below are UNVERIFIED on a device: the P/Invoke is
     /// declared for <c>libSystem.B.dylib</c> (where <c>&lt;os/proc.h&gt;</c>
     /// is exported) but no run in this repo has loaded it on iOS hardware
-    /// yet. The run that would prove it is the iOS simulator/device launch
-    /// with <c>FUJIFY_NATIVE_SELFTEST=1</c> in the <c>heads</c> job of
-    /// <c>.github/workflows/greycard-ffi-platforms.yml</c>, or a device run
-    /// whose viewport log reports the memory source as
-    /// <c>os-proc-available</c>.
+    /// yet. The proof is the viewport host log line "viewport memory
+    /// budget ... from os-proc-available" in
+    /// <see cref="GreyCardViewportHost"/> during an editor session with a
+    /// RAW open, or a device log showing the <c>os-proc-available</c>
+    /// source; the iOS native self-test does not call this code.
     /// </summary>
     internal static class IosMemory
     {
@@ -89,6 +89,19 @@ namespace Fujify.Services.PhotoEditor
                 return 0;
             }
         }
+
+        /// <summary>The iOS memory snapshot from the two figures: the
+        /// process's own headroom wins when the native query answered, and
+        /// the GC figure is the fallback (source <c>system</c>) when it did
+        /// not. Pure, so a Windows test pins both sources;
+        /// <see cref="ViewportMemoryProbe.Query"/> passes the queried
+        /// values.</summary>
+        internal static ViewportMemorySnapshot Snapshot(
+            long processAvailable, long systemAvailable) =>
+            processAvailable > 0
+                ? new ViewportMemorySnapshot(
+                    0, 0, processAvailable, "os-proc-available")
+                : new ViewportMemorySnapshot(0, 0, systemAvailable, "system");
 
         /// <summary>A native byte count as a non-negative long: 0
         /// (unknown) when it is 0 or does not fit, since a size past

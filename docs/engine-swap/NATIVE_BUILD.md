@@ -251,6 +251,7 @@ the same pool holds the engine's base image and L* plane, the RAW decode,
 the preview bitmaps and the OS, while the adapter-side reduction keeps one
 viewport source to ~180 MB for a 60 MP RAW on an 8192-limit adapter. The
 budget is a ceiling for eviction, not an allocation. The P/Invoke's symbol
-and library are UNVERIFIED on device; the iOS simulator self-test in the
-`heads` job (or a device run logging `os-proc-available`) is what proves
-it.
+and library are UNVERIFIED on device; the proof is the viewport host log
+line `viewport memory budget ... from os-proc-available` during an editor
+session with a RAW open (or a device log showing the `os-proc-available`
+source), not the native self-test, which never calls this code.
