@@ -354,6 +354,16 @@ namespace Fujify.Tests
                     Assert.Equal(60f, draft.Edit.Film.HalationRadius, 3);
                     Assert.Equal(45f, draft.Edit.Film.DiffusionRadius, 3);
 
+                    // The engine caps an interactive draft at 900 px, which
+                    // the requested draft size here does not show, so a draft
+                    // drawing the glow still asks for the full settle.
+                    Task? draftTask = (Task?)GetField(vm, "_interactiveDraftTask");
+                    if (draftTask != null)
+                    {
+                        await draftTask.WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+                    Assert.True((bool)GetField(vm, "_interactiveNeedsFullSettle")!);
+
                     // The draft edit is a copy: the photo keeps the same values.
                     Assert.Equal(55f, vm.SelectedPhoto!.EditParameters.Film.HalationAmount, 3);
                     Assert.Equal(20f, vm.SelectedPhoto.EditParameters.Film.DiffusionAmount, 3);

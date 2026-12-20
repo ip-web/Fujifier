@@ -5497,7 +5497,16 @@ namespace Fujify.ViewModels
                         {
                             _interactiveSlowStreak = 0;
                         }
-                        _interactiveNeedsFullSettle = usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
+                        // A CPU draft is capped at 900 px by the engine (the
+                        // draft size asked for here does not show that cap),
+                        // so a draft that draws the film glow always needs the
+                        // full settle to paint it at display resolution. The
+                        // host path never gets here: the GPU stage drew it.
+                        bool draftFilmGlow = snapshot.Film.HalationAmount > 0f ||
+                            snapshot.Film.DiffusionAmount > 0f;
+                        _interactiveNeedsFullSettle = draftFilmGlow || usedReducedDraft ||
+                            snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f ||
+                            snapshot.ColorNoiseReduction > 0.5f;
 
                         if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen ||
                             Volatile.Read(ref _viewportEpoch) != viewEpoch) break;

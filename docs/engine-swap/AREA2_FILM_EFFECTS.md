@@ -115,10 +115,13 @@ ones. The pass A intermediate and the read-back staging buffer are reused the
 same way. Each redraw submits a fixed number of small passes - twenty with
 both effects acting, ten for one - and each pass creates its own 96-byte
 uniform buffer, bind group and four texture views, exactly as the
-output-sharpen passes beside it do. Those are host-side transient objects:
-they are not textures, they are not reported by `gc_viewport_memory`, and
-they are released with the command encoder; the count does not grow with the
-view, the zoom or the number of frames.
+output-sharpen passes beside it do. The per-frame count is fixed but not
+zero: a film frame with both effects makes twenty uniform buffers, twenty
+bind groups and about eighty views. They are host-side transients, not
+textures, not reported by `gc_viewport_memory`, and released with the command
+encoder; pooling them is a possible future improvement. The large
+allocations - the glow planes, the pass A intermediate and the read-back
+staging buffer - are the ones that are reused.
 
 The CPU finish stays the reference and the fallback. `FUJIFY_VIEWPORT_FILM`
 (internal: `auto`, `gpu` or `cpu`) selects the path for the tests; there is
