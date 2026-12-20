@@ -189,6 +189,21 @@ the app exits about 13 s after `simctl launch` with no managed stdout on
 unverified until that startup failure is diagnosed; see the platform
 matrix in `TESTING.md`.
 
+## Apple entitlements and deployment floors
+
+The native Metal path needs no Apple entitlement:
+
+- There is no Metal entitlement: neither App Sandbox nor the hardened
+  runtime has one to request.
+- App Sandbox already permits GPU access, so a sandboxed macOS or iOS build
+  runs the wgpu Metal backend without an extra sandbox key.
+- The hardened runtime needs no Metal exception either; GreyCard adds no
+  `com.apple.security.*` key to the iOS or macOS entitlements.
+
+Deployment floors: macOS 12.0 (Avalonia.Native 12.2.2 and the .NET runtime
+both declare a 12.0 minimum) and iOS 15.0 (`Fujify.iOS/Info.plist`,
+`SupportedOSPlatformVersion`).
+
 ## Re-running CI
 
 ```bash
