@@ -1027,11 +1027,18 @@
                                 Margin="12,6" Padding="12,5" CornerRadius="999"
                                 Background="{DynamicResource AppGlassPillBrush}"
                                 BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                                 <TextBlock Grid.Column="0" Text="{Binding ExifSummaryText}" FontSize="10"
                                            Foreground="{DynamicResource AppTextSecondaryBrush}"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="{Binding RenderTimingText}" FontSize="10" FontWeight="SemiBold"
+                                <!-- The viewport's GPU/CPU path, so a phone shows why a drag is on the
+                                     CPU; single-line and trimmed like the EXIF, never wrapping. -->
+                                <TextBlock Grid.Column="1" Text="{Binding ViewportHostStatus}" FontSize="9.5"
+                                           MaxWidth="150" TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                           VerticalAlignment="Center"
+                                           IsVisible="{Binding HasViewportHostStatus}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding RenderTimingText}" FontSize="10" FontWeight="SemiBold"
                                            Foreground="{DynamicResource AppAccentBrush}"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
