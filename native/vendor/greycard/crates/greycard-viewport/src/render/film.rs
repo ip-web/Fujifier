@@ -3,19 +3,19 @@
 //! `greycard_render::finish::film_glow` is the reference and
 //! `film.wgsl` holds the passes.
 //!
-//! Each effect is the CPU's chain: a masked 2x2-mean seed, a tent blur
-//! tight and one wide (0.6 and 0.4 of it), then the effect's shaping
-//! (the halation's core and tint, the diffusion's roll-off). The tent is
-//! the box applied twice, summed directly in one pass an axis: the
-//! across pass of each scale, then one down pass that applies both
-//! scales and mixes them, so four draws an effect hold the 2D kernel the
-//! CPU takes eight box passes for.
+//! Each effect is the CPU's chain: a masked 2x2-mean seed, a box blur
+//! applied twice an axis at both the tight and the wide radius (0.6 and
+//! 0.4 of it), then the effect's shaping (the halation's core and tint,
+//! the diffusion's roll-off). The box runs as separate passes, ping-pong
+//! between the planes, so every pass clamps at the plane's edge as the
+//! CPU's `box_blur` does between its two applications: a single tent pass
+//! agrees in the interior but not at the boundary.
 //!
 //! The planes are `Rgba16Float`, the source's own format and one every
 //! WebGPU adapter renders and filters: 8 bytes a half-resolution sample,
-//! 32 for the four planes the stage holds (seed, across tight, across
-//! wide, halation result; the diffusion result takes the seed's place
-//! once its blurs have read it). A 60 MP frame is 15.05 M samples, about
+//! 32 for the four planes the stage holds (seed, two ping-pong planes and
+//! the halation result; the diffusion result takes a ping-pong plane once
+//! its blurs have read it). A 60 MP frame is 15.05 M samples, about
 //! 481 MB; a 1600 px preview is 0.43 M, about 14 MB.
 //!
 //! The region is in the full frame's half-resolution grid, never the
@@ -32,13 +32,19 @@ use greycard_render::finish::FilmPlan;
 /// every WebGPU adapter.
 const FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 
-/// The planes a glow holds: the seed, the across pass of each scale,
-/// and the halation's result (the diffusion's takes the seed's place).
+/// The planes a glow holds: the seed, two ping-pong planes, and the
+/// halation's result (the diffusion's takes a ping-pong plane).
 const PLANES: usize = 4;
 const SEED: usize = 0;
-const ACROSS_TIGHT: usize = 1;
-const ACROSS_WIDE: usize = 2;
+const PING: usize = 1;
+const PONG: usize = 2;
 const HALATION: usize = 3;
+
+/// The draw's part in the chain, as `film.wgsl` reads it in `tint.w`.
+const STAGE_SEED_HALATION: f32 = 0.0;
+const STAGE_SEED_DIFFUSION: f32 = 1.0;
+const STAGE_MIX_HALATION: f32 = 4.0;
+const STAGE_MIX_DIFFUSION: f32 = 5.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -66,6 +72,7 @@ pub(super) struct Film {
     seed_pipeline: gpu::RenderPipeline,
     across_pipeline: gpu::RenderPipeline,
     down_pipeline: gpu::RenderPipeline,
+    mix_pipeline: gpu::RenderPipeline,
     layout: gpu::BindGroupLayout,
     /// The source's sampler, so the seed gathers what the picture's own
     /// sample would.
@@ -77,7 +84,7 @@ pub(super) struct Film {
     /// How many times the glow has drawn: a pan inside the region leaves
     /// it, a film or develop change draws it again. The tests read it.
     draws: u64,
-    /// How many glow planes were made: one set for the first draw, none
+    /// How many glow plane sets were made: one set for the first draw, none
     /// after while their size holds. The tests read it.
     #[cfg(test)]
     allocs: std::sync::atomic::AtomicU64,
@@ -194,8 +201,9 @@ impl Film {
         );
         Self {
             seed_pipeline: pipeline("fs_seed"),
-            across_pipeline: pipeline("fs_blur_across"),
-            down_pipeline: pipeline("fs_blur_down"),
+            across_pipeline: pipeline("fs_box_across"),
+            down_pipeline: pipeline("fs_box_down"),
+            mix_pipeline: pipeline("fs_mix"),
             layout,
             sampler: sampler.clone(),
             held: None,
@@ -206,25 +214,114 @@ impl Film {
         }
     }
 
-    /// The half-resolution origin and size of the plane held, for the
-    /// composite's sampling: nothing when no glow acts.
-    pub(super) fn region(&self) -> [f32; 4] {
-        match &self.held {
-            Some(h) => [
-                h.region.0 as f32,
-                h.region.1 as f32,
-                h.region.2 as f32,
-                h.region.3 as f32,
+    /// One draw of the chain into `into`, reading `tex0`, `tex1`, `tex2`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        params: FilmParams,
+        pipeline: &gpu::RenderPipeline,
+        into: &gpu::Texture,
+        tex0: &gpu::Texture,
+        tex1: &gpu::Texture,
+        tex2: &gpu::Texture,
+    ) {
+        let buffer = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("film params"),
+            size: std::mem::size_of::<FilmParams>() as u64,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&params));
+        let view = |t: &gpu::Texture| t.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("film"),
+            layout: &self.layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::TextureView(&view(tex0)),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::TextureView(&view(tex1)),
+                },
+                gpu::BindGroupEntry {
+                    binding: 3,
+                    resource: gpu::BindingResource::TextureView(&view(tex2)),
+                },
+                gpu::BindGroupEntry {
+                    binding: 4,
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
+                },
             ],
-            None => [0.0; 4],
-        }
+        });
+        let target = into.create_view(&Default::default());
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            label: Some("film"),
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                view: &target,
+                resolve_target: None,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    store: gpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
-    /// The planes the composite samples: the halation's glow and the
-    /// diffusion's, a texel of nothing while one does not act.
+    /// One box pass of `radius` along one axis, `from` into `into`; the
+    /// indices clamp at the plane's edge.
+    #[allow(clippy::too_many_arguments)]
+    fn box_pass(
+        &self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        base: FilmParams,
+        radius: usize,
+        across: bool,
+        into: &gpu::Texture,
+        from: &gpu::Texture,
+        none: &gpu::Texture,
+    ) {
+        self.draw(
+            device,
+            queue,
+            encoder,
+            FilmParams {
+                halo: [base.halo[0], radius as f32, 0.0, base.halo[3]],
+                ..base
+            },
+            if across {
+                &self.across_pipeline
+            } else {
+                &self.down_pipeline
+            },
+            into,
+            from,
+            none,
+            none,
+        );
+    }
+
+    /// The planes the composite samples: the halation's glow (kept in
+    /// `pong`) and the diffusion's (kept in the seed plane), a texel of
+    /// nothing while one does not act.
     pub(super) fn bindings(&self) -> (&gpu::Texture, &gpu::Texture) {
         match &self.held {
-            Some(h) => (&h.planes[HALATION], &h.planes[SEED]),
+            Some(h) => (&h.planes[PONG], &h.planes[SEED]),
             None => (&self.none, &self.none),
         }
     }
@@ -256,6 +353,20 @@ impl Film {
     #[cfg(test)]
     pub fn allocations(&self) -> u64 {
         self.allocs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The half-resolution origin and size of the plane held, for the
+    /// composite's sampling: nothing when no glow acts.
+    pub(super) fn region(&self) -> [f32; 4] {
+        match &self.held {
+            Some(h) => [
+                h.region.0 as f32,
+                h.region.1 as f32,
+                h.region.2 as f32,
+                h.region.3 as f32,
+            ],
+            None => [0.0; 4],
+        }
     }
 
     /// The half-resolution samples the composite at `region` can read,
@@ -293,8 +404,8 @@ impl Film {
             device.create_texture(&gpu::TextureDescriptor {
                 label: Some(match i {
                     SEED => "film seed",
-                    ACROSS_TIGHT => "film across tight",
-                    ACROSS_WIDE => "film across wide",
+                    PING => "film ping",
+                    PONG => "film pong",
                     _ => "film halation",
                 }),
                 size: gpu::Extent3d {
@@ -358,11 +469,11 @@ impl Film {
         let base = FilmParams {
             region: [want.0 as f32, want.1 as f32, want.2 as f32, want.3 as f32],
             image: [w as f32, h as f32, (w + 1) as f32 / 2.0, (h + 1) as f32 / 2.0],
-            halo: [film.threshold, tight as f32, wide as f32, film.core],
+            halo: [film.threshold, 0.0, 0.0, film.core],
             diff: [
                 film.diffusion_threshold,
-                dtight as f32,
-                dwide as f32,
+                0.0,
+                0.0,
                 film.diffusion_rolloff,
             ],
             tint: [film.tint[0], film.tint[1], film.tint[2], 0.0],
@@ -380,75 +491,23 @@ impl Film {
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("film"),
         });
-        let draw = |encoder: &mut gpu::CommandEncoder,
-                    params: FilmParams,
-                    pipeline: &gpu::RenderPipeline,
-                    into: &gpu::Texture,
-                    tex0: &gpu::Texture,
-                    tex1: &gpu::Texture,
-                    tex2: &gpu::Texture| {
-            let buffer = device.create_buffer(&gpu::BufferDescriptor {
-                label: Some("film params"),
-                size: std::mem::size_of::<FilmParams>() as u64,
-                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&params));
-            let view = |t: &gpu::Texture| t.create_view(&Default::default());
-            let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("film"),
-                layout: &self.layout,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: gpu::BindingResource::TextureView(&view(tex0)),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 2,
-                        resource: gpu::BindingResource::TextureView(&view(tex1)),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 3,
-                        resource: gpu::BindingResource::TextureView(&view(tex2)),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 4,
-                        resource: gpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            let target = into.create_view(&Default::default());
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some("film"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &target,
-                    resolve_target: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                        store: gpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        };
         let none = &self.none;
-        let seed = &planes[SEED];
-        let across_tight = &planes[ACROSS_TIGHT];
-        let across_wide = &planes[ACROSS_WIDE];
-        if film.amount > 0.005 {
-            // Seed, both scales across, then down with the core and tint.
-            draw(
+        let (seed, ping, pong) = (&planes[SEED], &planes[PING], &planes[PONG]);
+        let halation = &planes[HALATION];
+        // The diffusion first, its result kept in the seed plane (the last
+        // wide box has read it), then the halation, kept in `pong`. Four
+        // planes hold both results and every scratch: seed, ping, pong and
+        // the halation plane.
+        if film.diffusion_amount > 0.005 {
+            // Seed (seed), both scales (seed -> ping -> pong -> ping ->
+            // pong, then seed -> ping -> halation -> ping -> halation),
+            // then the rolled-off mix.
+            self.draw(
+                device,
+                queue,
                 &mut encoder,
                 FilmParams {
-                    tint: [base.tint[0], base.tint[1], base.tint[2], 0.0],
+                    tint: [0.0, 0.0, 0.0, STAGE_SEED_DIFFUSION],
                     ..base
                 },
                 &self.seed_pipeline,
@@ -457,80 +516,70 @@ impl Film {
                 none,
                 none,
             );
-            draw(
+            self.box_pass(device, queue, &mut encoder, base, dtight, true, ping, seed, none);
+            self.box_pass(device, queue, &mut encoder, base, dtight, false, pong, ping, none);
+            self.box_pass(device, queue, &mut encoder, base, dtight, true, ping, pong, none);
+            self.box_pass(device, queue, &mut encoder, base, dtight, false, pong, ping, none);
+            self.box_pass(device, queue, &mut encoder, base, dwide, true, ping, seed, none);
+            self.box_pass(device, queue, &mut encoder, base, dwide, false, halation, ping, none);
+            self.box_pass(device, queue, &mut encoder, base, dwide, true, ping, halation, none);
+            self.box_pass(device, queue, &mut encoder, base, dwide, false, halation, ping, none);
+            self.draw(
+                device,
+                queue,
                 &mut encoder,
-                FilmParams { halo: [base.halo[0], base.halo[1], 0.0, 0.0], tint: [0.0; 4], ..base },
-                &self.across_pipeline,
-                across_tight,
+                FilmParams {
+                    tint: [0.0, 0.0, 0.0, STAGE_MIX_DIFFUSION],
+                    ..base
+                },
+                &self.mix_pipeline,
                 seed,
-                none,
-                none,
-            );
-            draw(
-                &mut encoder,
-                FilmParams { halo: [base.halo[0], base.halo[2], 0.0, 0.0], tint: [0.0; 4], ..base },
-                &self.across_pipeline,
-                across_wide,
-                seed,
-                none,
-                none,
-            );
-            draw(
-                &mut encoder,
-                FilmParams { tint: [base.tint[0], base.tint[1], base.tint[2], 3.0], ..base },
-                &self.down_pipeline,
-                &planes[HALATION],
-                across_tight,
-                across_wide,
-                seed,
+                source,
+                pong,
+                halation,
             );
         }
-        if film.diffusion_amount > 0.005 {
-            // Its seed, the two scales across, then down rolled off. The
-            // result takes the seed's plane: its blurs have read it.
-            let diffusion = FilmParams {
-                halo: [base.halo[0], base.diff[1], base.diff[2], 0.0],
-                tint: [0.0, 0.0, 0.0, 1.0],
-                ..base
-            };
-            draw(
+        if film.amount > 0.005 {
+            // Seed (ping), the tight scale (ping -> pong -> halation ->
+            // pong -> halation), the wide scale (ping -> pong -> ping ->
+            // pong -> ping), then the mix with the core and the tint.
+            self.draw(
+                device,
+                queue,
                 &mut encoder,
-                diffusion,
+                FilmParams {
+                    tint: [base.tint[0], base.tint[1], base.tint[2], STAGE_SEED_HALATION],
+                    ..base
+                },
                 &self.seed_pipeline,
-                seed,
+                ping,
                 source,
                 none,
                 none,
             );
-            draw(
+            self.box_pass(device, queue, &mut encoder, base, tight, true, pong, ping, none);
+            self.box_pass(device, queue, &mut encoder, base, tight, false, halation, pong, none);
+            self.box_pass(device, queue, &mut encoder, base, tight, true, pong, halation, none);
+            self.box_pass(device, queue, &mut encoder, base, tight, false, halation, pong, none);
+            self.box_pass(device, queue, &mut encoder, base, wide, true, pong, ping, none);
+            self.box_pass(device, queue, &mut encoder, base, wide, false, ping, pong, none);
+            self.box_pass(device, queue, &mut encoder, base, wide, true, pong, ping, none);
+            self.box_pass(device, queue, &mut encoder, base, wide, false, ping, pong, none);
+            self.draw(
+                device,
+                queue,
                 &mut encoder,
-                FilmParams { tint: [0.0; 4], ..diffusion },
-                &self.across_pipeline,
-                across_tight,
-                seed,
-                none,
-                none,
+                FilmParams {
+                    tint: [base.tint[0], base.tint[1], base.tint[2], STAGE_MIX_HALATION],
+                    ..base
+                },
+                &self.mix_pipeline,
+                pong,
+                source,
+                halation,
+                ping,
             );
-            draw(
-                &mut encoder,
-                FilmParams { halo: [base.halo[0], base.diff[2], 0.0, 0.0], tint: [0.0; 4], ..diffusion },
-                &self.across_pipeline,
-                across_wide,
-                seed,
-                none,
-                none,
-            );
-            draw(
-                &mut encoder,
-                FilmParams { tint: [0.0, 0.0, 0.0, 4.0], ..diffusion },
-                &self.down_pipeline,
-                seed,
-                across_tight,
-                across_wide,
-                none,
-            );
-        }
-        self.draws += 1;
+        }        self.draws += 1;
         queue.submit(Some(encoder.finish()));
         self.held = Some(Held {
             key,
@@ -588,8 +637,8 @@ impl Renderer {
 /// The source pixels around a shown one that the film stage's glow reads,
 /// derived from its kernel rather than guessed.
 ///
-/// The tent is the box applied twice each way, so its support is `2r`
-/// half-resolution samples an axis, with `r` the tight or the wide radius
+/// The box runs twice an axis, so its support is `2r` half-resolution
+/// samples an axis, with `r` the tight or the wide radius
 /// (`FilmPlan::glow_radius`); the composite adds one sample for its
 /// bilinear tap. A sample stands for a 2x2 block of source pixels, so those
 /// samples span `2 * (2r + 1)` source pixels, and the half-resolution grid
@@ -611,8 +660,8 @@ mod reach_tests {
     use super::*;
 
     /// The reach is the kernel's support, converted to source pixels: the
-    /// tent is `2r` half-resolution samples an axis, the bilinear tap one
-    /// more, a sample two source pixels, and the grid alignment two.
+    /// box twice is `2r` half-resolution samples an axis, the bilinear tap
+    /// one more, a sample two source pixels, and the grid alignment two.
     #[test]
     fn the_reach_is_the_kernels_converted_and_aligned() {
         let film = FilmPlan {

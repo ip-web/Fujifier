@@ -1,18 +1,17 @@
 // The film glow's passes, between the viewport's draws (`viewport.wgsl`
-// composites them): the highlight mask at half of each side, the two
-// separable blurs of its tent kernel, and the mix that makes each
-// effect's plane. `greycard_render::finish::film_glow` is the reference:
-// the same 2x2 admitted mean, the same smoothstep mask, the same tight
-// and wide blurs at 0.6 and 0.4, the core's take-back and the tint for
-// the halation, the roll-off above the threshold for the diffusion.
+// composites them): the highlight mask at half of each side, the box blur
+// applied twice an axis, and the mix that makes each effect's plane.
+// `greycard_render::finish::film_glow` is the reference: the same 2x2
+// admitted mean, the same smoothstep mask, the same tight and wide blurs
+// at 0.6 and 0.4, the core's take-back and the tint for the halation, the
+// roll-off above the threshold for the diffusion.
 //
-// Two differences from the CPU, both documented in the patch:
-// - the tent is one pass a axis, its triangular weights summed directly,
-//   where the CPU runs the box twice and rounds between; the two kernels
-//   are the same up to f32 rounding;
-// - the blurs run over the region the viewport draws, clamped at its
-//   edges, which is the picture's own clamp for every sample the
-//   composite can read (the region is grown by the kernel's reach).
+// The blur is the CPU's exactly, edge included: a box pass, run twice an
+// axis, each pass clamping at the plane's edge. Two boxes summed directly
+// as one tent agree with that in the interior but not at the boundary,
+// where the CPU's second box reads the first's clamped output. The
+// halation's core is recomputed from the source in the mix, as the CPU
+// recomputes its seed there.
 //
 // A sample of the half-resolution plane is the 2x2 block of source pixels
 // [2i, 2i+1] x [2j, 2j+1], the last row and column repeated: the plane's
@@ -27,13 +26,13 @@ struct FilmParams {
     region: vec4<f32>,
     // The source's own size, and the full half-resolution size.
     image: vec4<f32>,
-    // Halation: threshold, tight radius, wide radius, core.
+    // Halation: threshold, box radius, nothing, core.
     halo: vec4<f32>,
-    // Diffusion: threshold, tight radius, wide radius, roll-off.
+    // Diffusion: threshold, box radius, nothing, roll-off.
     diff: vec4<f32>,
     // The halation tint in rgb; in w the draw: 0 the halation seed,
-    // 1 the diffusion seed, 2 a blur across, 3 the halation down,
-    // 4 the diffusion down.
+    // 1 the diffusion seed, 2 a box across, 3 a box down, 4 the halation
+    // mix, 5 the diffusion mix.
     tint: vec4<f32>,
     // In x whether the diffusion reuses the halation mask, in y the
     // halation's threshold (for that mask), in z the factor the source
@@ -42,11 +41,11 @@ struct FilmParams {
 };
 
 @group(0) @binding(0) var<uniform> f: FilmParams;
-// The source (the seed pass) or a glow plane (the blurs).
+// The source (the seed and the mix), or a glow plane (the boxes).
 @group(0) @binding(1) var tex0: texture_2d<f32>;
-// The wide blur's plane, in the down pass.
+// The wide scale's plane, in the mix.
 @group(0) @binding(2) var tex1: texture_2d<f32>;
-// The seeded plane, for the halation's core.
+// The source again, for the halation's core.
 @group(0) @binding(3) var tex2: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;
 
@@ -96,24 +95,6 @@ fn block_mean(d: vec2<i32>) -> vec3<f32> {
     return max(sum * 0.25, vec3<f32>(0.0));
 }
 
-fn tap(tex: texture_2d<f32>, at: vec2<i32>) -> vec3<f32> {
-    let limit = vec2<i32>(textureDimensions(tex)) - vec2<i32>(1, 1);
-    return textureLoad(tex, clamp(at, vec2<i32>(0), limit), 0).rgb;
-}
-
-// A tent of radius `r` along one axis at `c`: the box applied twice, its
-// triangular weights summed in one pass. Its support is `2r` each way.
-fn tent(tex: texture_2d<f32>, c: vec2<i32>, across: bool, r: i32) -> vec3<f32> {
-    let span = f32(2 * r + 1);
-    var acc = vec3<f32>(0.0);
-    for (var i = -2 * r; i <= 2 * r; i = i + 1) {
-        let weight = (span - f32(abs(i))) / (span * span);
-        let off = select(vec2<i32>(0, i), vec2<i32>(i, 0), across);
-        acc = acc + weight * tap(tex, c + off);
-    }
-    return acc;
-}
-
 // The seeded, masked plane: the halation's color times its mask, or the
 // diffusion's non-negative color times its own (or the halation's).
 @fragment
@@ -135,28 +116,54 @@ fn fs_seed(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(seeded * mask, 1.0);
 }
 
-// One axis of the tent at the radius in `halo.y`, read from the seed.
-@fragment
-fn fs_blur_across(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = vec2<i32>(floor(pos.xy));
-    return vec4<f32>(tent(tex0, c, true, i32(f.halo.y + 0.5)), 1.0);
+fn tap(tex: texture_2d<f32>, at: vec2<i32>) -> vec3<f32> {
+    let limit = vec2<i32>(textureDimensions(tex)) - vec2<i32>(1, 1);
+    return textureLoad(tex, clamp(at, vec2<i32>(0), limit), 0).rgb;
 }
 
-// The last axis of both scales, mixed 0.6/0.4, then the effect's own
-// shaping: the halation's core and tint, the diffusion's roll-off.
+// One box pass of radius `halo.y` along one axis, the indices clamped at the
+// plane's edge as `box_blur` in `finish.rs` clamps them.
+fn box(tex: texture_2d<f32>, c: vec2<i32>, across: bool, r: i32) -> vec3<f32> {
+    let span = f32(2 * r + 1);
+    var acc = vec3<f32>(0.0);
+    for (var i = -r; i <= r; i = i + 1) {
+        let off = select(vec2<i32>(0, i), vec2<i32>(i, 0), across);
+        acc = acc + tap(tex, c + off);
+    }
+    return acc / span;
+}
+
 @fragment
-fn fs_blur_down(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_box_across(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let c = vec2<i32>(floor(pos.xy));
-    let tight = tent(tex0, c, false, i32(f.halo.y + 0.5));
-    let wide = tent(tex1, c, false, i32(f.halo.z + 0.5));
-    var g = 0.6 * tight + 0.4 * wide;
-    if f.tint.w > 3.5 {
+    return vec4<f32>(box(tex0, c, true, i32(f.halo.y + 0.5)), 1.0);
+}
+
+@fragment
+fn fs_box_down(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = vec2<i32>(floor(pos.xy));
+    return vec4<f32>(box(tex0, c, false, i32(f.halo.y + 0.5)), 1.0);
+}
+
+// The two scales mixed 0.6/0.4, then the effect's own shaping: the
+// halation's core and tint, the diffusion's roll-off. The source is tex0
+// (the core recomputes the seed from it), the tight scale tex1 and the
+// wide one tex2.
+@fragment
+fn fs_mix(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = vec2<i32>(floor(pos.xy));
+    var g = 0.6 * tap(tex1, c) + 0.4 * tap(tex2, c);
+    if f.tint.w > 4.5 {
         let l = dot(LUMA, g);
         let over = max(l - f.diff.x, 0.0);
         g = g * (1.0 - f.diff.w * (over / (over + 0.5)));
-    } else if f.tint.w > 2.5 {
-        let core = f.halo.w * tap(tex2, c);
-        g = max(g - core, vec3<f32>(0.0)) * f.tint.rgb;
+    } else {
+        // The core, from the seed recomputed as the CPU recomputes it.
+        let sample = c + vec2<i32>(i32(f.region.x), i32(f.region.y));
+        let m = block_mean(sample);
+        let y = dot(LUMA, m);
+        let mask = smoothstep01(f.halo.x, f.halo.x + 0.25 * f.halo.x + 0.05, y);
+        g = max(g - f.halo.w * mask * m, vec3<f32>(0.0)) * f.tint.rgb;
     }
     return vec4<f32>(g, 1.0);
 }

@@ -303,20 +303,22 @@ vendored tree is the copy's current state with these patches already applied.
   balance and the exposure). `FilmPlan` gains `glow_radius`, the one kernel
   both finishes derive their tight and wide radii from.
   `greycard-viewport` gains `film.wgsl` (the seed: the admitted 2x2 mean
-  through the highlight mask; the across tent of each scale; the down tent
-  that mixes 0.6/0.4 and takes the halation's core and tint or the
-  diffusion's roll-off) and `render/film.rs` (the plan from `View::film`,
-  four pooled `Rgba16Float` planes at half of each side, the region on the
-  full frame's half-resolution grid, and a cache keyed on the source size,
-  the plan and the develop generation). `fs_main` composites the two glows
-  and the crossover with `film_pixel`'s own arithmetic, a neutral plan
-  returning the pixel bit for bit. The diffusion's peak is the picture's
-  largest admitted channel, scanned once when the picture is uploaded (the
-  halves are what the GPU sees) and carried in the draw's uniform: it is
+  through the highlight mask; the box blur applied twice an axis at each
+  scale, clamping between passes as the CPU does; the mix that takes 0.6 of
+  the tight scale and 0.4 of the wide, then the halation's core and tint
+  recomputed from the source or the diffusion's roll-off) and
+  `render/film.rs` (the plan from `View::film`, four pooled `Rgba16Float`
+  planes at half of each side, the region on the full frame's
+  half-resolution grid, and a cache keyed on the source size, the plan and
+  the develop generation). `fs_main` composites the two glows and the
+  crossover with `film_pixel`'s own arithmetic, a neutral plan returning
+  the pixel bit for bit. The diffusion's peak is the picture's largest
+  admitted channel, scanned once when the picture is uploaded (the halves
+  are what the GPU sees) and carried in the draw's uniform: it is
   whole-frame, so no frame reads the source again for it. Pass A's region
-  grows by the kernel's reach (`2*(2r+1)+2` source pixels: the tent's
-  support, the bilinear tap and the half-resolution grid's alignment) and
-  the region cache serves a later view only when it holds that reach too.
+  grows by the kernel's reach (`2*(2r+1)+2` source pixels: the box twice an
+  axis, the bilinear tap and the half-resolution grid's alignment) and the
+  region cache serves a later view only when it holds that reach too.
   Memory is 32 bytes a half-resolution sample while the film acts (8 bytes
   a source pixel: about 481 MB at 60 MP, 14 MB at a 1600 px preview),
   reported as `GcViewportMemory::film_bytes` and included in

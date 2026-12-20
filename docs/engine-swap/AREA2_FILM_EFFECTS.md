@@ -80,13 +80,15 @@ The film has a WGSL stage in pass A of the two-pass viewport, above the
 develop marker and in the CPU's order: after the masks read the source,
 before the detail bands, the white balance and the exposure. The two glows
 are drawn first, at half of each side, into four `Rgba16Float` planes (the
-seed, the across pass of each scale, and the halation's result; the
-diffusion's takes the seed's place once its blurs have read it): the seed
-is the admitted 2x2 mean through the highlight mask, each scale is a tent
-across, and one down pass applies both scales, mixes them 0.6/0.4 and
-takes the effect's shaping. The composite in `fs_main` screens them on,
-lifts the midtones, clamps to the picture's peak and applies the
-crossover: the CPU's `film_pixel` arithmetic.
+seed, two ping-pong planes, and the halation's result; the diffusion's
+takes the seed's place once its blurs have read it): the seed is the
+admitted 2x2 mean through the highlight mask, each scale is the box blur
+applied twice an axis - clamping between passes exactly as the CPU's
+`box_blur` does, so the picture's edge matches and not only the interior -
+and a mix takes 0.6 of the tight scale and 0.4 of the wide, then the
+halation's core and tint or the diffusion's roll-off. The composite in
+`fs_main` screens them on, lifts the midtones, clamps to the picture's peak
+and applies the crossover: the CPU's `film_pixel` arithmetic.
 
 The glow's region is the pass A region on the full frame's
 half-resolution grid, so a pan inside the region neither recomputes nor

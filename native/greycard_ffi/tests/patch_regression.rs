@@ -763,7 +763,12 @@ fn patch_0034_film_gpu_stage_markers_remain() {
         assert!(film.contains(marker), "0034 lost: {marker}");
     }
     let passes = read("native/vendor/greycard/crates/greycard-viewport/src/film.wgsl");
-    for marker in ["fn fs_seed(", "fn fs_blur_across(", "fn fs_blur_down("] {
+    for marker in [
+        "fn fs_seed(",
+        "fn fs_box_across(",
+        "fn fs_box_down(",
+        "fn fs_mix(",
+    ] {
         assert!(passes.contains(marker), "0034 lost: {marker}");
     }
     let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
