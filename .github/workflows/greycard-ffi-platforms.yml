@@ -373,7 +373,7 @@ jobs:
 
       - name: Build macOS head
         run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r osx-arm64 \
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r osx-arm64 \
             --self-contained true -o publish/osx-arm64
           test -f publish/osx-arm64/libs/osx-arm64/libgreycard_ffi.dylib
 
@@ -394,14 +394,14 @@ jobs:
       # and the static GreyCard link, not a signed app bundle.
       - name: Build iOS device head (unsigned)
         run: |
-          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r ios-arm64 \
+          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net11.0-ios -c Release -r ios-arm64 \
             -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false \
             -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic \
             -p:DynamicRegistrationSupported=true -p:MtouchEnableDsym=false
 
       - name: Build iOS simulator head (unsigned)
         run: |
-          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r iossimulator-arm64 \
+          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net11.0-ios -c Release -r iossimulator-arm64 \
             -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false \
             -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic \
             -p:DynamicRegistrationSupported=true -p:MtouchEnableDsym=false
@@ -436,7 +436,7 @@ jobs:
             return "$code"
           }
 
-          APP=$(find Fujify.iOS/bin/Release/net10.0-ios/iossimulator-arm64 -maxdepth 2 -name "*.app" -type d | head -1)
+          APP=$(find Fujify.iOS/bin/Release/net11.0-ios/iossimulator-arm64 -maxdepth 2 -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then echo "no simulator .app produced"; exit 1; fi
           echo "app=$APP"
 
@@ -504,7 +504,7 @@ jobs:
       - name: GreyCard symbols in the iOS app binaries (information only)
         run: |
           for RID in ios-arm64 iossimulator-arm64; do
-            APP=$(find "Fujify.iOS/bin/Release/net10.0-ios/$RID" -maxdepth 2 -name "*.app" -type d | head -1)
+            APP=$(find "Fujify.iOS/bin/Release/net11.0-ios/$RID" -maxdepth 2 -name "*.app" -type d | head -1)
             [ -z "$APP" ] && continue
             BIN=$(find "$APP" -maxdepth 1 -type f -perm -111 | head -1)
             echo "$RID binary=$BIN"

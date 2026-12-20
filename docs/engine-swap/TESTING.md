@@ -3005,3 +3005,125 @@ Exposure/Contrast/Halation for live smoothness, pinch in/out around a detail
 (the point under the fingers stays fixed), lift one finger and pan immediately
 (no jump), and confirm a crisp settle after the gesture. A device without a
 Vulkan adapter must show `CPU: …` and keep the editor usable.
+
+## Apple GPU viewport (macOS and iOS)
+
+Recorded 2026-12-21. Nothing Apple was executed
+in this environment (no Mac, iPhone or simulator, and GitHub Actions cannot run
+locally): every runtime line below is UNVERIFIED until the first CI run and the
+device checklist pass. Only the workflow YAML parse was run here.
+
+### Native library: build, CI artifacts, placement
+
+The head builds target `net11.0` (macOS `Fujify`) and `net11.0-ios`
+(`Fujify.iOS`), matching the project files.
+
+Cargo slices (all built on the macOS runners; nothing is committed):
+
+| Slice | Cargo target | CI artifact |
+|---|---|---|
+| macOS arm64 | `aarch64-apple-darwin` | `greycard-ffi-osx-arm64` |
+| macOS x64 | `x86_64-apple-darwin` | `greycard-ffi-osx-x64` |
+| macOS universal | `lipo` of the two | `greycard-ffi-osx-universal` |
+| iOS device | `aarch64-apple-ios` | `greycard-ffi-ios-arm64` |
+| iOS simulator | `aarch64-apple-ios-sim` + `x86_64-apple-ios`, lipo'd | `greycard-ffi-iossim-universal` |
+| iOS xcframework | device + simulator archives | `greycard-ffi-ios-xcframework` |
+
+Build one slice locally (install the Rust target first with
+`rustup target add <triple>`):
+
+```bash
+python3 scripts/ci/build-greycard-target.py \
+  --target aarch64-apple-darwin --rid osx-arm64 --family apple --stage stage
+```
+
+`--family apple` runs a wgpu backend preflight before cargo: it resolves the
+target's feature tree (`cargo tree -e features -i wgpu`) and fails when `metal`
+is absent, so an Apple build cannot silently compile without its GPU backend.
+The script stages `libgreycard_ffi.dylib`/`.a` under `stage/<rid>/`; it never
+copies into the app.
+
+CI: the `apple` job of `greycard-ffi-platforms.yml` produces all six artifacts
+above (14-day retention); the `greycard-apple` job of `multiplatform.yml`
+produces the macOS arm64/x64, iOS device and iOS simulator archives (7-day
+retention).
+
+`scripts/fetch-greycard-ci-artifacts.ps1` downloads the latest successful run
+and places the macOS dylibs in `Fujify/libs/osx-<arch>/` (and
+`osx-universal/`) and the iOS archives in `Fujify.iOS/Frameworks/` as
+`libgreycard_ffi.a` (device) and `libgreycard_ffi_sim.a` (simulator); the
+xcframework goes to `Fujify.iOS/Frameworks/GreyCardFFI.xcframework`. Every
+placed file is verified with `scripts/ci/verify-greycard-library.py`, and the
+script fails if anything it wrote is not git-ignored.
+
+Workflow YAML check (there is no actionlint here): the `version` job of
+`multiplatform.yml` parses every workflow with python3 when PyYAML is present.
+Locally (`python3` on Unix):
+
+```bash
+python -c "import yaml,glob; [yaml.safe_load(open(f, encoding='utf-8')) for f in glob.glob('.github/workflows/*.yml')]"
+```
+
+Both workflow files parse (PyYAML 6.0.4, Python 3.14.8).
+
+### Status capsule
+
+With Auto as the macOS/iOS default (a saved preference or
+`FUJIFY_VIEWPORT_HOST` still wins), the desktop EXIF strip and the mobile EXIF
+capsule show `GPU: <adapter> · Metal · single-pass` (or `two-pass`) while the
+Metal viewport is active, and `CPU: <reason>` otherwise: no adapter, software
+adapter, plan refusal, device failure, or
+masks/retouch/geometry/compare/crop.
+
+### Memory source
+
+| Platform | Available-memory source | Viewport share |
+|---|---|---|
+| macOS | host VM statistics: `host_statistics64`/`HOST_VM_INFO64`, free + inactive pages x page size (source `host-statistics`) | 87.5 % of the pool (`GpuAvailableFraction`) |
+| iOS | `os_proc_available_memory()`: the process's headroom before jetsam (source `os-proc-available`) | 50 % of the shared pool (`MobileSharedPoolFraction`) |
+
+When the native figure is unavailable (a failed call, an app extension, a
+non-Apple host) both keep the `GC.GetGCMemoryInfo` fallback (source `system`).
+The host logs `viewport memory budget <N> MiB from <source> (...)`.
+
+Adapter-driven source reduction: a source past the adapter's
+`max_texture_dimension_2d` is reduced by the smallest whole factor (box mean,
+aspect kept, never upscaled) and the view is remapped by that factor. Only an
+absent/software adapter or a 2D side below 2048 is refused.
+
+### Pinch and trackpad
+
+- macOS trackpad pinch arrives as `PointerTouchPadGestureMagnifyStarted` ->
+  `PointerTouchPadGestureMagnify` (an incremental `NSEvent.magnification`) ->
+  `PointerTouchPadGestureMagnifyEnded` on a mouse pointer.
+  `ViewportTouchPadPinch` folds the deltas into a cumulative scale and the
+  view feeds the same `ViewportPinchSession` as touch pinch; the wheel handler
+  is suppressed while the gesture is in flight.
+- iOS touch pinch keeps the existing `PinchGestureRecognizer` ->
+  `Viewport_Pinch` path.
+- Two-finger scroll stays `PointerWheelChanged`: over the viewport it zooms
+  (Cmd/Ctrl or Alt pans), over the panels it scrolls them.
+
+### The first Apple CI run must prove
+
+1. The `apple` job builds every slice with Metal resolved (the preflight passes
+   for each Apple target).
+2. The `heads` job's macOS native self-test is green
+   (`FUJIFY_SELFTEST abi=10 fingerprint=<FINGERPRINT.txt> engine=GreyCard`).
+3. The iOS simulator head launches and, with a RAW open, the viewport logs
+   `from os-proc-available`.
+4. The capsule shows the Metal line (`GPU: <adapter> · Metal · ...`).
+
+The iOS simulator has been the long-unverified step: past runs built and
+installed the app, but it exited about 13 s after launch with no managed stdout
+(see the platform matrix above). The first run must either clear that or record
+the new failure.
+
+### Manual device checklist (UNVERIFIED)
+
+- macOS: open a RAW, confirm the capsule shows Metal, drag the
+  Exposure/Contrast sliders, trackpad-pinch on a detail, and two-finger scroll
+  in a panel (the panel scrolls, the image does not zoom).
+- iOS: install on a device, confirm the capsule shows Metal, drag sliders,
+  pinch around a detail, lift one finger and pan without a jump, and open a
+  60 MP RAW without a memory kill.

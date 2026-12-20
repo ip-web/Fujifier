@@ -31,6 +31,34 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # A workflow file with invalid YAML is silently ignored by GitHub, so
+      # parse every one here. There is no actionlint on the hosted images and
+      # no new action is added: python3 does it. PyYAML is not guaranteed on
+      # the image, so a missing module is a notice, not a failure (the local
+      # command is documented in docs/engine-swap/TESTING.md).
+      - name: Validate workflow YAML
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob
+          import sys
+          try:
+              import yaml
+          except ModuleNotFoundError:
+              print("::warning::PyYAML is missing on this runner; workflow YAML not parsed")
+              sys.exit(0)
+          failed = False
+          for path in sorted(glob.glob(".github/workflows/*.yml")):
+              try:
+                  with open(path, encoding="utf-8") as handle:
+                      yaml.safe_load(handle)
+              except yaml.YAMLError as error:
+                  failed = True
+                  print(f"FAIL {path}: {error}")
+              else:
+                  print(f"ok {path}")
+          sys.exit(1 if failed else 0)
+          PY
       - name: Read version from Directory.Build.props
         id: version
         shell: pwsh
@@ -931,7 +959,7 @@ jobs:
       - name: Build and Package iOS IPA
         run: |
           rm -rf ./publish
-          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic -p:DynamicRegistrationSupported=true -p:MtouchExtraArgs="--registrar:dynamic" -p:MtouchEnableDsym=false
+          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net11.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic -p:DynamicRegistrationSupported=true -p:MtouchExtraArgs="--registrar:dynamic" -p:MtouchEnableDsym=false
           APP_PATH=$(find Fujify.iOS/bin -name "*.app" -type d | head -n 1)
           echo "Found app bundle at: $APP_PATH"
           if [ -z "$APP_PATH" ]; then

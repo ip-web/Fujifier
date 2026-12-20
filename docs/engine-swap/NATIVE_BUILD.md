@@ -92,7 +92,7 @@ publishing it. It runs on a push to `feat/greycard-platforms` (paths
 `native/**`, `scripts/**`, the workflow) and on a pull request touching
 `native/**`; `workflow_dispatch` re-runs it from the default branch once
 the file is merged. Runner images are pinned (`ubuntu-24.04`,
-`ubuntu-24.04-arm`, `macos-15`, `windows-2025`), Rust is pinned to
+`ubuntu-24.04-arm`, `macos-26`, `windows-2025`), Rust is pinned to
 `1.99.1`, and the jobs need only `contents: read`. Linux arm64 is built
 natively on the arm64 runner, not cross-compiled.
 
