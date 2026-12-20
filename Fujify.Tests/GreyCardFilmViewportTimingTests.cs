@@ -165,7 +165,7 @@ namespace Fujify.Tests
             var sourceCache = new ViewportSourceCache();
             using var host = new GreyCardViewportHost(
                 new GreyCardViewportApi(), new GreyCardViewportEngine(engine),
-                preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                preferTwoPass: true, ViewportRenderingPreference.Gpu,
                 sourceCache: sourceCache);
 
             string identity = raw + "|" + image.Handle.ToInt64();
