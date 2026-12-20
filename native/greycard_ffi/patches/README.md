@@ -323,6 +323,18 @@ vendored tree is the copy's current state with these patches already applied.
   a source pixel: about 481 MB at 60 MP, 14 MB at a 1600 px preview),
   reported as `GcViewportMemory::film_bytes` and included in
   `total_bytes`; a neutral plan releases the planes and draws no pass.
+  Stage 2 holds the stage to the CPU finish in `render/film_tests.rs`,
+  per effect (halation, diffusion, both, the reused mask, the crossover)
+  and per picture (black, a bright point, a step edge, full white, a flat
+  grey whose peak clamp takes the diffusion back, and a scene): the frame
+  against `finish_with`'s in 8-bit code values at max 2 and mean 0.5, at a
+  larger radius too, and the properties each effect is shaped for on the
+  GPU - a stronger amount glows more with the halo falling off from its
+  source, the reuse path seeds from the halation's mask (and is the
+  diffusion's own without an acting halation), the diffusion clamps to
+  the picture's peak, and the crossover preserves the pixel's luminance.
+  `greycard-render` makes `wb_crossover` public for that last check: it
+  is the reference the shader's crossover is the port of.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
