@@ -89,5 +89,29 @@ namespace Fujify.Tests
             Assert.Equal(-1, owner.PointerId);
             Assert.True(owner.TryClaim(ViewportGestureKind.Tool, 10));
         }
+
+        [Fact]
+        public void ReleaseRequiresTheOwningPointer_AndTheFreedGestureCanBeReclaimed()
+        {
+            var owner = new ViewportGestureOwner();
+            Assert.True(owner.TryClaim(ViewportGestureKind.Pan, 1));
+
+            // A non-owner cannot release, even asking for the owner's kind.
+            Assert.False(owner.TryRelease(2));
+            Assert.True(owner.IsOwnedBy(1, ViewportGestureKind.Pan));
+            Assert.Equal(1, owner.PointerId);
+
+            Assert.True(owner.TryRelease(1));
+            Assert.False(owner.IsOwned);
+            Assert.Equal(-1, owner.PointerId);
+            Assert.False(owner.IsOwnedBy(1));
+            Assert.False(owner.IsOwnedBy(1, ViewportGestureKind.Pan));
+            Assert.False(owner.TryRelease(1));
+
+            // Re-claimed by the same pointer, now for a different kind.
+            Assert.True(owner.TryClaim(ViewportGestureKind.Tool, 1));
+            Assert.True(owner.IsOwnedBy(1, ViewportGestureKind.Tool));
+            Assert.False(owner.IsOwnedBy(1, ViewportGestureKind.Pan));
+        }
     }
 }

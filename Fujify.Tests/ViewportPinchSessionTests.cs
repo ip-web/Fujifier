@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System;
 using Fujify.Views;
 using Xunit;
 
@@ -61,6 +62,20 @@ namespace Fujify.Tests
             Assert.Equal(-100.0, target.PanX, 12);
             Assert.Equal(-50.0, target.PanY, 12);
             Assert.Equal(target, session.Target);
+        }
+
+        [Fact]
+        public void TryBegin_WhileActive_IsRejected_AndDoesNotRelatch()
+        {
+            var session = Begun(startZoom: 2.0, startPanX: -100.0, startPanY: -50.0);
+
+            Assert.False(session.TryBegin(4.0, -400.0, -200.0, 1.0, 500, 400, 1000, 800));
+
+            // The original latch is still the one every event recomputes from.
+            Assert.True(session.TryApply(1.0, 500, 400, out ViewportPinchTarget target));
+            Assert.Equal(2.0, target.Zoom, 12);
+            Assert.Equal(-100.0, target.PanX, 12);
+            Assert.Equal(-50.0, target.PanY, 12);
         }
 
         [Fact]
@@ -190,6 +205,115 @@ namespace Fujify.Tests
 
             // The first failed attempt does not burn the session.
             Assert.True(session.TryBegin(1.0, 0, 0, 1.0, 1000, 800, 4000, 2000));
+        }
+
+        [Fact]
+        public void TryApply_WithANaNEvent_DoesNotMoveTheState_AndTheEndStillFlushesTheLastTarget()
+        {
+            var session = new ViewportPinchSession();
+            Assert.Equal(default(ViewportPinchTarget), session.Target);
+
+            Assert.True(session.TryBegin(2.0, -100.0, -50.0, 2.0, 1000, 800, 4000, 2000));
+            Assert.True(session.TryApply(1.5, 300, 200, out ViewportPinchTarget good));
+            Assert.True(session.HasTarget);
+            Assert.True(session.IsActive);
+
+            Assert.False(session.TryApply(double.NaN, 400, 300, out ViewportPinchTarget rejected));
+            Assert.Equal(good, rejected);
+            Assert.Equal(good, session.Target);
+            Assert.True(session.HasTarget);
+            Assert.True(session.IsActive);
+            Assert.False(session.HasEnded);
+
+            Assert.True(session.TryEnd(out bool needsFinalFlush));
+            Assert.True(needsFinalFlush);
+        }
+
+        [Fact]
+        public void TryEnd_AfterOnlyRejectedEvents_NeedsNoFlush()
+        {
+            var session = Begun();
+            Assert.False(session.TryApply(double.NaN, 500, 400, out _));
+            Assert.False(session.HasTarget);
+
+            Assert.True(session.TryEnd(out bool needsFinalFlush));
+            Assert.False(needsFinalFlush);
+        }
+
+        [Fact]
+        public void AnEndedSessionIsOneShot_ButAFreshInstanceStartsANewGestureCleanly()
+        {
+            var ended = Begun();
+            Assert.True(ended.TryApply(1.5, 300, 200, out _));
+            Assert.True(ended.TryEnd(out _));
+
+            // Re-arming on the same instance is impossible: the ended session
+            // stays ended so a late PinchEnded cannot request a second flush.
+            Assert.False(ended.TryBegin(1.0, 0.0, 0.0, 1.0, 1000, 800, 4000, 2000));
+            Assert.True(ended.HasEnded);
+
+            // The view re-arms by creating a new session from the transform.
+            var fresh = new ViewportPinchSession();
+            Assert.True(fresh.TryBegin(1.0, -20.0, -10.0, 1.0, 1000, 800, 4000, 2000));
+            Assert.True(fresh.TryApply(2.0, 500, 400, out ViewportPinchTarget target));
+            Assert.Equal(2.0, target.Zoom, 12);
+            Assert.Equal(-540.0, target.PanX, 12);
+            Assert.Equal(-420.0, target.PanY, 12);
+        }
+
+        [Fact]
+        public void PanPinchLiftThenPan_ResumesFromThePinchTarget_WithoutAccumulatingAJump()
+        {
+            const double dpi = 2.0;
+            const double vpW = 1000.0, vpH = 800.0;
+            const int refW = 4000, refH = 2000;
+            const int firstPointer = 1;
+            const int remainingPointer = 2;
+
+            // One finger is panning at P.
+            double panX = -100.0, panY = -50.0;
+            var owner = new ViewportGestureOwner();
+            Assert.True(owner.TryClaim(ViewportGestureKind.Pan, firstPointer));
+            Assert.False(owner.TryClaim(ViewportGestureKind.Pan, remainingPointer));
+
+            // A second contact starts a pinch: the pan is dropped and the
+            // session latches the applied transform P.
+            var pinch = new ViewportPinchSession();
+            Assert.True(pinch.TryBegin(2.0, panX, panY, dpi, vpW, vpH, refW, refH));
+            Assert.Equal(ViewportGestureKind.Pan, owner.Kind);
+            owner.Reset();
+            Assert.False(owner.IsOwned);
+
+            // The pinch moves the view.
+            Assert.True(pinch.TryApply(1.5, 300, 200, out ViewportPinchTarget target));
+            Assert.Equal(-300.0, target.PanX, 12);
+            Assert.Equal(-175.0, target.PanY, 12);
+            panX = target.PanX;
+            panY = target.PanY;
+
+            // One finger lifts: the session ends and the remaining contact
+            // re-claims the gesture from the current transform.
+            Assert.True(pinch.TryEnd(out bool needsFinalFlush));
+            Assert.True(needsFinalFlush);
+            Assert.False(pinch.TryEnd(out bool secondFlush));
+            Assert.False(secondFlush);
+            Assert.True(owner.TryClaim(ViewportGestureKind.Pan, remainingPointer));
+            Assert.True(owner.IsOwnedBy(remainingPointer, ViewportGestureKind.Pan));
+
+            // The resumed pan latches the pinch target, so the first move is a
+            // delta on top of it - the pre-pinch pan is never added again.
+            const double startPointX = 500.0, startPointY = 400.0;
+            const double moveX = 12.5, moveY = -8.0;
+            double resumedStartPanX = panX, resumedStartPanY = panY;
+            panX = resumedStartPanX + ((startPointX + moveX) - startPointX);
+            panY = resumedStartPanY + ((startPointY + moveY) - startPointY);
+
+            Assert.Equal(-287.5, panX, 12);
+            Assert.Equal(-183.0, panY, 12);
+            Assert.Equal(target.PanX + moveX, panX, 12);
+            Assert.Equal(target.PanY + moveY, panY, 12);
+            // A restart from P instead of the target would land at -87.5.
+            Assert.True(Math.Abs(panX - (-100.0 + moveX)) > 1.0);
         }
     }
 }
