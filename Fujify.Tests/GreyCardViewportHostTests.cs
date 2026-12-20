@@ -700,12 +700,100 @@ namespace Fujify.Tests
                 ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("not implemented", result.FallbackReason);
+                Assert.StartsWith("CPU: ", result.Status);
+                Assert.Contains("not implemented", result.Status);
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Empty(api.Live);
 
                 ViewportHostResult again = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(again.Frame);
+                Assert.Equal(result.FallbackReason, again.FallbackReason);
+                Assert.Equal(result.Status, again.Status);
+                Assert.StartsWith("CPU: ", again.Status);
                 Assert.Equal(1, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task AMissingOrAbsentAdapterLatchesTheCpuStatus(bool absent)
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Auto);
+            api.Adapter = absent ? api.Adapter! with { Present = false } : null;
+            try
+            {
+                ViewportHostResult first = await host.RenderAsync(
+                    Request(), CancellationToken.None);
+                Assert.Null(first.Frame);
+                Assert.False(string.IsNullOrWhiteSpace(first.FallbackReason));
+                Assert.Contains("no GPU adapter", first.FallbackReason);
+                Assert.StartsWith("CPU: ", first.Status);
+
+                // The failure latches: the second call neither queries the
+                // adapter again nor plans or creates anything.
+                ViewportHostResult second = await host.RenderAsync(
+                    Request(generation: 2), CancellationToken.None);
+                Assert.Null(second.Frame);
+                Assert.Equal(first.FallbackReason, second.FallbackReason);
+                Assert.Equal(first.Status, second.Status);
+                Assert.Equal(1, api.AdapterCalls);
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AnAdapterBelowTheMinimumTextureSideFallsBackWithTheTextureReason()
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 1024 };
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(
+                    Request(sourceWidth: 9504, sourceHeight: 6336),
+                    CancellationToken.None);
+
+                Assert.Null(result.Frame);
+                Assert.False(string.IsNullOrWhiteSpace(result.FallbackReason));
+                Assert.Contains("1024", result.FallbackReason);
+                Assert.Contains("2048", result.FallbackReason);
+                Assert.StartsWith("CPU: ", result.Status);
+                // Refused before any plan or device work.
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ASourcePastTheTextureSideIsReducedBeforeUpload()
+        {
+            // 5000 wide on a 4096 adapter: whole factor 2, so the upload is
+            // 2500 wide and the view's zoom/centre scale onto it.
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(
+                    host,
+                    Request(sourceWidth: 5000, sourceHeight: 100, zoom: 0.5f,
+                        centerX: 50f, centerY: 40f),
+                    CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(2500u, api.LastSourceWidth);
+                Assert.Equal(50u, api.LastSourceHeight);
+                // 2500 / 5000 = 0.5: the zoom doubles, the centre halves.
+                Assert.Equal(1f, api.LastZoom, 4);
+                Assert.Equal(25f, api.LastCenterX, 4);
+                Assert.Equal(20f, api.LastCenterY, 4);
             }
             finally { host.Dispose(); }
         }
@@ -1059,9 +1147,17 @@ namespace Fujify.Tests
                 ViewportPlatformDefaults.DefaultPreference(
                     ViewportPlatformOs.Linux, Architecture.X64));
             Assert.Equal(
-                ViewportRenderingPreference.Cpu,
+                ViewportRenderingPreference.Auto,
                 ViewportPlatformDefaults.DefaultPreference(
                     ViewportPlatformOs.Android, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Android, Architecture.X64));
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Android, Architecture.X86));
             Assert.Equal(
                 ViewportRenderingPreference.Cpu,
                 ViewportPlatformDefaults.DefaultPreference(
@@ -1102,6 +1198,11 @@ namespace Fujify.Tests
                     new AppSettings(), ViewportPlatformOs.Linux, Architecture.X64);
                 Assert.False(otherDefault.Enabled);
                 Assert.Equal(ViewportRenderingPreference.Cpu, otherDefault.Preference);
+
+                ViewportHostOptions androidDefault = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.Android, Architecture.Arm64);
+                Assert.True(androidDefault.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, androidDefault.Preference);
 
                 ViewportHostOptions explicitCpu = ViewportHostOptions.Resolve(
                     new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu },

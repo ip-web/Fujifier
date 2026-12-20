@@ -136,6 +136,163 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void TheMobileSharedPoolIsHalfTheIntegratedBudget()
+        {
+            var snapshot = Snapshot(8 * Gib, 1 * Gib, 16 * Gib);
+            Assert.Equal(0.5, ViewportMemoryBudget.MobileSharedPoolFraction);
+            // CPU and GPU share one pool on a phone: half of the smaller view.
+            long mobile = ViewportMemoryBudget.Compute(
+                snapshot, GreyCardNative.GreyCardViewportAdapterType.Integrated,
+                mobile: true);
+            Assert.Equal((long)(7.0 * Gib * 0.5), mobile);
+            // One known view is still the pool.
+            Assert.Equal(
+                (long)(8.0 * Gib * 0.5),
+                ViewportMemoryBudget.Compute(
+                    Snapshot(0, 0, 8 * Gib),
+                    GreyCardNative.GreyCardViewportAdapterType.Integrated,
+                    mobile: true));
+            // The whole shared budget is the CPU side too.
+            Assert.Equal(
+                mobile,
+                ViewportMemoryBudget.ComputeCpuSide(
+                    snapshot, GreyCardNative.GreyCardViewportAdapterType.Integrated,
+                    mobile: true));
+        }
+
+        [Fact]
+        public void TheMobileDiscreteBudgetHalvesOnlyTheGpuShare()
+        {
+            var snapshot = Snapshot(8 * Gib, 1 * Gib, 16 * Gib);
+            long mobile = ViewportMemoryBudget.Compute(
+                snapshot, GreyCardNative.GreyCardViewportAdapterType.Discrete,
+                mobile: true);
+            Assert.Equal((long)(7.0 * Gib * 0.5 + 16.0 * Gib * 0.25), mobile);
+            // The CPU-side source cache keeps the desktop share: it holds the
+            // developed sources, not the adapter's memory.
+            Assert.Equal(
+                (long)(16.0 * Gib * 0.25),
+                ViewportMemoryBudget.ComputeCpuSide(
+                    snapshot, GreyCardNative.GreyCardViewportAdapterType.Discrete,
+                    mobile: true));
+        }
+
+        [Fact]
+        public void TheDesktopBudgetIsByteIdenticalWithoutTheMobileFlag()
+        {
+            var snapshot = Snapshot(8 * Gib, 1 * Gib, 16 * Gib);
+            foreach (GreyCardNative.GreyCardViewportAdapterType type in new[]
+                     {
+                         GreyCardNative.GreyCardViewportAdapterType.Integrated,
+                         GreyCardNative.GreyCardViewportAdapterType.Discrete
+                     })
+            {
+                Assert.Equal(
+                    ViewportMemoryBudget.Compute(snapshot, type),
+                    ViewportMemoryBudget.Compute(snapshot, type, mobile: false));
+                Assert.Equal(
+                    ViewportMemoryBudget.ComputeCpuSide(snapshot, type),
+                    ViewportMemoryBudget.ComputeCpuSide(snapshot, type, mobile: false));
+            }
+            // The exact Stage 4 numbers are unchanged.
+            Assert.Equal(
+                (long)(7.0 * Gib * 0.875 + 16.0 * Gib * 0.25),
+                ViewportMemoryBudget.Compute(
+                    snapshot, GreyCardNative.GreyCardViewportAdapterType.Discrete));
+            Assert.Equal(
+                (long)(7.0 * Gib * 0.875),
+                ViewportMemoryBudget.Compute(
+                    snapshot, GreyCardNative.GreyCardViewportAdapterType.Integrated));
+        }
+
+        [Fact]
+        public void TheMobileBudgetUsesTheSameFallbackWhenNothingIsKnown()
+        {
+            Assert.Equal(
+                0,
+                ViewportMemoryBudget.Compute(
+                    ViewportMemorySnapshot.Unknown,
+                    GreyCardNative.GreyCardViewportAdapterType.Integrated, mobile: true));
+            Assert.Equal(
+                0,
+                ViewportMemoryBudget.Compute(
+                    ViewportMemorySnapshot.Unknown,
+                    GreyCardNative.GreyCardViewportAdapterType.Discrete, mobile: true));
+            Assert.Equal(
+                1536L * 1024 * 1024,
+                ViewportMemoryBudget.Fallback(
+                    GreyCardNative.GreyCardViewportAdapterType.Integrated));
+            Assert.Equal(
+                3 * Gib,
+                ViewportMemoryBudget.Fallback(
+                    GreyCardNative.GreyCardViewportAdapterType.Discrete));
+        }
+
+        [Fact]
+        public void ParseMemAvailableShouldReadTheKernelKilobytes()
+        {
+            string memInfo = string.Join("\n", new[]
+            {
+                "MemTotal:       12288000 kB",
+                "MemFree:          512000 kB",
+                "MemAvailable:    6144000 kB",
+                "Buffers:          128000 kB",
+                "Cached:          3000000 kB",
+                "SwapCached:            0 kB",
+                "Active:          5000000 kB",
+                "Inactive:        4000000 kB",
+                "SwapTotal:       2097152 kB",
+                "SwapFree:        2097152 kB",
+            });
+            // kB is 1024 bytes, and the other lines are ignored.
+            Assert.Equal(6144000L * 1024, AndroidMemory.ParseMemAvailable(memInfo));
+            Assert.Equal("/proc/meminfo", AndroidMemory.MemInfoPath);
+        }
+
+        [Fact]
+        public void ParseMemAvailableShouldAnswerZeroWhenTheLineIsMissing()
+        {
+            Assert.Equal(0, AndroidMemory.ParseMemAvailable(
+                "MemTotal: 1024 kB\nMemFree: 512 kB\n"));
+            Assert.Equal(0, AndroidMemory.ParseMemAvailable(null));
+            Assert.Equal(0, AndroidMemory.ParseMemAvailable(string.Empty));
+        }
+
+        [Theory]
+        [InlineData("MemAvailable:\n")]
+        [InlineData("MemAvailable: not-a-number kB\n")]
+        [InlineData("MemAvailable: -1024 kB\n")]
+        [InlineData("MemAvailable: 0 kB\n")]
+        public void ParseMemAvailableShouldRejectMalformedOrNonPositiveValues(string memInfo)
+        {
+            Assert.Equal(0, AndroidMemory.ParseMemAvailable(memInfo));
+        }
+
+        [Fact]
+        public void ParseMemAvailableShouldTolerateAMissingUnitAndCarriageReturns()
+        {
+            Assert.Equal(
+                2048L * 1024,
+                AndroidMemory.ParseMemAvailable("MemAvailable: 2048\r\n"));
+        }
+
+        [Fact]
+        public void AvailableBytesShouldReadThroughTheDelegateAndSwallowIoErrors()
+        {
+            Assert.Equal(
+                4096L * 1024,
+                AndroidMemory.AvailableBytes(path =>
+                {
+                    Assert.Equal("/proc/meminfo", path);
+                    return "MemAvailable: 4096 kB\n";
+                }));
+            Assert.Equal(
+                0,
+                AndroidMemory.AvailableBytes(
+                    _ => throw new System.IO.IOException("denied")));
+        }
+
+        [Fact]
         public void TheAdapterWithTheExactNameWins()
         {
             var adapters = new List<(string Name, ulong Luid, long Budget, long Used, long Dedicated)>
