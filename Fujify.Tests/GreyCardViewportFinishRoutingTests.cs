@@ -518,6 +518,52 @@ namespace Fujify.Tests
             finally { host.Dispose(); }
         }
 
+        /// <summary>
+        /// S48 Stage 1: the film's path is selectable. Auto (the default)
+        /// takes the GPU stage pass A now has, FUJIFY_VIEWPORT_FILM=cpu keeps
+        /// every film edit on the CPU finish (the reference implementation),
+        /// gpu forces it, and an unknown value is ignored rather than
+        /// forcing a path.
+        /// </summary>
+        [Fact]
+        public void TheFilmPath_ShouldBeSelectableAndGateTheFinish()
+        {
+            const string variable = ViewportFilmPath.EnvironmentVariable;
+            string? before = Environment.GetEnvironmentVariable(variable);
+            try
+            {
+                Assert.Equal(ViewportFilmPreference.Auto, ViewportFilmPath.Resolve(null));
+                Assert.Equal(ViewportFilmPreference.Auto, ViewportFilmPath.Resolve("auto"));
+                Assert.Equal(ViewportFilmPreference.Gpu, ViewportFilmPath.Resolve("gpu"));
+                Assert.Equal(ViewportFilmPreference.Cpu, ViewportFilmPath.Resolve("cpu"));
+                Assert.Equal(ViewportFilmPreference.Auto, ViewportFilmPath.Resolve("nonsense"));
+
+                var edit = new RawEditParameters();
+                edit.Film.HalationAmount = 50f;
+                Assert.False(edit.Film.IsNeutral);
+
+                Environment.SetEnvironmentVariable(variable, "cpu");
+                Assert.False(GreyCardViewportHost.FilmIsGpuCompatible(edit.Film));
+                Assert.False(GreyCardViewportHost.FinishIsGpuCompatible(edit));
+
+                Environment.SetEnvironmentVariable(variable, "gpu");
+                Assert.True(GreyCardViewportHost.FilmIsGpuCompatible(edit.Film));
+                Assert.True(GreyCardViewportHost.FinishIsGpuCompatible(edit));
+
+                Environment.SetEnvironmentVariable(variable, "auto");
+                Assert.True(GreyCardViewportHost.FilmIsGpuCompatible(edit.Film));
+
+                // A neutral film is compatible on every path, the CPU one
+                // included: no stage is needed for it anywhere.
+                Environment.SetEnvironmentVariable(variable, "cpu");
+                Assert.True(GreyCardViewportHost.FilmIsGpuCompatible(new FilmEffectsSettings()));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, before);
+            }
+        }
+
         [Fact]
         public async Task TheStatusFollowsThePathAndNeverKeepsAStaleGpuLabel()
         {

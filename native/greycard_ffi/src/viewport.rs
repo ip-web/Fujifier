@@ -93,6 +93,9 @@ pub const GC_VIEWPORT_LIVE_OUTPUT_SHARPEN: u32 = 1 << 11;
 /// Color Chrome and FX Blue ride the shader's Fujifilm stage on the
 /// encoded LUT output, so a drag draws them live.
 pub const GC_VIEWPORT_LIVE_COLOR_CHROME: u32 = 1 << 12;
+/// S48 Stage 1: the linear-light film effects have their own stage in pass
+/// A (the glow pre-passes and the composite), so a film drag draws live.
+pub const GC_VIEWPORT_LIVE_FILM: u32 = 1 << 13;
 pub const GC_VIEWPORT_LIVE_CONTROLS: u32 = GC_VIEWPORT_LIVE_EXPOSURE
     | GC_VIEWPORT_LIVE_TONE
     | GC_VIEWPORT_LIVE_WHITE_BALANCE
@@ -105,7 +108,8 @@ pub const GC_VIEWPORT_LIVE_CONTROLS: u32 = GC_VIEWPORT_LIVE_EXPOSURE
     | GC_VIEWPORT_LIVE_GRAIN
     | GC_VIEWPORT_LIVE_GEOMETRY
     | GC_VIEWPORT_LIVE_OUTPUT_SHARPEN
-    | GC_VIEWPORT_LIVE_COLOR_CHROME;
+    | GC_VIEWPORT_LIVE_COLOR_CHROME
+    | GC_VIEWPORT_LIVE_FILM;
 
 /// The control groups that wait for the CPU: the last cached detail
 /// result is frozen during the drag and refreshed on release.
@@ -229,6 +233,8 @@ pub struct GcViewportMemory {
     pub transfer_bytes: u64,
     /// V2: the two-pass intermediate, 0 for a single-pass viewport.
     pub intermediate_bytes: u64,
+    /// The film stage's glow planes held, 0 while the film is neutral.
+    pub film_bytes: u64,
     pub total_bytes: u64,
 }
 
@@ -909,6 +915,12 @@ pub unsafe extern "C" fn gc_viewport_set_source(
             return crate::GC_ERR_BUFFER_TOO_SMALL;
         }
         let data = unsafe { std::slice::from_raw_parts(rgb, required) }.to_vec();
+        // The film diffusion clamps to the picture's peak channel: measured
+        // here, on the full-resolution f32 pixels, before they are rounded
+        // to the halves the GPU holds (which would understate it).
+        let peak = data
+            .iter()
+            .fold(0.0f32, |peak, v| peak.max(greycard_core::image::admit(*v)));
         let image = match WorkingImage::from_data(d.width as usize, d.height as usize, data) {
             Ok(i) => i,
             Err(e) => {
@@ -917,7 +929,9 @@ pub unsafe extern "C" fn gc_viewport_set_source(
             }
         };
         let viewport = unsafe { &mut *viewport };
-        viewport.renderer.upload(&Halves::from_image(&image, None));
+        viewport
+            .renderer
+            .upload_with_peak(&Halves::from_image(&image, None), peak);
         viewport.source = Some((d.width, d.height));
         viewport.target = (d.width, d.height);
         viewport.zoom = 1.0;
@@ -1094,6 +1108,13 @@ pub unsafe extern "C" fn gc_viewport_memory(
         if viewport.is_null() || out.is_null() {
             return GC_ERR_INVALID_ARGUMENT;
         }
+        // The struct is written whole, so the caller's must hold every
+        // field of it: an older, smaller one is refused rather than
+        // overrun (the ABI's struct_size contract).
+        let caller = unsafe { &*out };
+        if (caller.struct_size as usize) < std::mem::size_of::<GcViewportMemory>() {
+            return crate::GC_ERR_ABI;
+        }
         let viewport = unsafe { &*viewport };
         let source_bytes = viewport
             .source
@@ -1112,6 +1133,7 @@ pub unsafe extern "C" fn gc_viewport_memory(
         } else {
             0
         };
+        let film_bytes = viewport.renderer.film_memory();
         unsafe {
             *out = GcViewportMemory {
                 struct_size: std::mem::size_of::<GcViewportMemory>() as u32,
@@ -1121,11 +1143,13 @@ pub unsafe extern "C" fn gc_viewport_memory(
                 lut_bytes,
                 transfer_bytes,
                 intermediate_bytes,
+                film_bytes,
                 total_bytes: source_bytes
                     + target_bytes
                     + lut_bytes
                     + transfer_bytes
-                    + intermediate_bytes,
+                    + intermediate_bytes
+                    + film_bytes,
             }
         };
         crate::GC_OK
@@ -1419,7 +1443,7 @@ mod tests {
             gc_viewport_capability(&request, &mut caps, error.as_mut_ptr().cast(), error.len())
         };
         assert_eq!(code, crate::GC_OK, "capability: {}", error_text(&error));
-        assert_eq!(caps.live_controls.count_ones(), 13, "the live controls");
+        assert_eq!(caps.live_controls.count_ones(), 14, "the live controls");
         assert_eq!(caps.frozen_controls.count_ones(), 12, "the frozen controls");
         let end = caps.adapter_name.iter().position(|b| *b == 0).unwrap_or(128);
         let name = String::from_utf8_lossy(&caps.adapter_name[..end]).into_owned();
@@ -1759,6 +1783,21 @@ mod tests {
         edit.grain.amount = 0.4;
         edit.output_sharpen.enabled = true;
         edit.output_sharpen.amount = 0.6;
+        // The linear-light film stage's three effects, so the shader's pass-A
+        // composite and its glow passes are held to the CPU's `film_glow`
+        // and `film_pixel` as well.
+        edit.film.halation_amount = 0.6;
+        edit.film.halation_threshold = 0.3;
+        edit.film.halation_radius = 0.5;
+        edit.film.halation_core = 0.3;
+        edit.film.diffusion_amount = 0.5;
+        edit.film.diffusion_threshold = 0.3;
+        edit.film.diffusion_radius = 0.5;
+        edit.film.diffusion_rolloff = 0.4;
+        edit.film.diffusion_mid_lift = 0.2;
+        edit.film.wb_amount = 0.5;
+        edit.film.wb_shadow = 0.6;
+        edit.film.wb_highlight = -0.4;
         let mut json = edit.to_json();
         json.pop();
         json.push_str(
@@ -1880,16 +1919,27 @@ mod tests {
         );
 
         let mut memory = GcViewportMemory {
-            struct_size: 0,
+            struct_size: std::mem::size_of::<GcViewportMemory>() as u32,
             abi_version: 0,
             source_bytes: 0,
             target_bytes: 0,
             lut_bytes: 0,
             transfer_bytes: 0,
             intermediate_bytes: 0,
+            film_bytes: 0,
             total_bytes: 0,
         };
         assert_eq!(unsafe { gc_viewport_memory(viewport, &mut memory) }, crate::GC_OK);
+        // A caller's struct from before the film bytes is refused, not
+        // written past.
+        let mut older = GcViewportMemory {
+            struct_size: (std::mem::size_of::<GcViewportMemory>() - 8) as u32,
+            ..memory
+        };
+        assert_eq!(
+            unsafe { gc_viewport_memory(viewport, &mut older) },
+            crate::GC_ERR_ABI
+        );
         eprintln!(
             "viewport memory: source {} B, target {} B, LUT {} B, tables {} B",
             memory.source_bytes, memory.target_bytes, memory.lut_bytes, memory.transfer_bytes

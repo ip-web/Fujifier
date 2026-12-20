@@ -663,6 +663,122 @@ namespace Fujify.Tests
             Assert.True(clarityDiff > 0, "the clarity change did not reach the frame");
         }
 
+        /// <summary>
+        /// S48 Stage 1: the film is drawn in pass A on the GPU. A
+        /// region-limited render must equal the same view drawn from the
+        /// whole source, the mask near the region's edge included, and the
+        /// memory report must carry the glow planes while the film acts and
+        /// none after it returns to neutral.
+        /// </summary>
+        [Fact]
+        public async Task TheRegionLimitedFilm_ShouldEqualTheFullSourceAndReportItsMemory()
+        {
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
+            await using Opened? opened = await OpenFixtureAsync(raw);
+            if (opened == null) return;
+            if (!TestRequirements.Gpu(
+                _output, "16-bit float intermediate for the two-pass viewport",
+                opened.Adapter.Float16Renderable && opened.Adapter.Float16Filterable))
+            {
+                return;
+            }
+
+            int width = opened.Width;
+            int height = opened.Height;
+            IntPtr engine = opened.Engine.HandleForTests;
+            byte[] error = new byte[2048];
+            IntPtr two = CreateViewport(engine, 2, opened.Linear, width, height, error);
+            try
+            {
+                var film = opened.Edit.Clone();
+                film.Film.HalationAmount = 100f;
+                film.Film.HalationRadius = 100f;
+                film.Film.HalationCore = 30f;
+                film.Film.DiffusionAmount = 100f;
+                film.Film.DiffusionRadius = 100f;
+                film.Film.DiffusionRolloff = 40f;
+                film.Film.WbAmount = 60f;
+                film.Film.WbShadow = 50f;
+                film.Film.WbHighlight = -40f;
+                Assert.Equal(GreyCardNative.Ok, SetEdit(opened.Engine, opened.Image, film, error));
+
+                // Whole pixels everywhere: an even window about a whole
+                // center, and the full target at the source's own size about
+                // its exact center, so every pixel maps 1:1.
+                float cx = MathF.Round(width / 2f);
+                float cy = MathF.Round(height / 2f);
+                int windowWidth = 800;
+                int windowHeight = 600;
+                SetView(two, 1f, cx, cy, 0, windowWidth, windowHeight, error);
+                byte[] window = Render(two, engine, windowWidth, windowHeight, error);
+                var memory = Memory(two);
+                _output.WriteLine(
+                    "film memory: {0} B of {1} B", memory.FilmBytes, memory.TotalBytes);
+                Assert.True(memory.FilmBytes > 0, "the acting film holds no glow planes");
+
+                int bigWidth = width;
+                int bigHeight = height;
+                SetView(two, 1f, width / 2f, height / 2f, 0, bigWidth, bigHeight, error);
+                byte[] full = Render(two, engine, bigWidth, bigHeight, error);
+                int ox = (int)cx - windowWidth / 2;
+                int oy = (int)cy - windowHeight / 2;
+                int max = MaxCodeWindowAt(
+                    window, full, bigWidth, bigHeight, ox, oy, windowWidth, windowHeight);
+                _output.WriteLine(
+                    "region-limited film vs full source: max {0} codes", max);
+                Assert.True(max <= 2, $"the region differs from the full source by {max} codes");
+
+                // Neutral again: the planes are let go at the next draw.
+                Assert.Equal(GreyCardNative.Ok,
+                    SetEdit(opened.Engine, opened.Image, opened.Edit, error));
+                SetView(two, 1f, cx, cy, 0, windowWidth, windowHeight, error);
+                _ = Render(two, engine, windowWidth, windowHeight, error);
+                Assert.Equal(0UL, Memory(two).FilmBytes);
+            }
+            finally
+            {
+                GreyCardNative.gc_viewport_destroy(two);
+            }
+        }
+
+        private static GreyCardNative.GcViewportMemory Memory(IntPtr viewport)
+        {
+            var memory = new GreyCardNative.GcViewportMemory
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportMemory>(),
+                AbiVersion = GreyCardNative.AbiVersion
+            };
+            Assert.Equal(GreyCardNative.Ok, GreyCardNative.gc_viewport_memory(viewport, ref memory));
+            return memory;
+        }
+
+        /// <summary>The worst channel difference of <paramref name="small"/>
+        /// against <paramref name="big"/> at the offset it was drawn at.</summary>
+        private static int MaxCodeWindowAt(
+            byte[] small, byte[] big, int bigWidth, int bigHeight,
+            int ox, int oy, int smallWidth, int smallHeight)
+        {
+            Assert.Equal(smallWidth * smallHeight * 4, small.Length);
+            Assert.Equal(bigWidth * bigHeight * 4, big.Length);
+            int max = 0;
+            for (int y = 0; y < smallHeight; y++)
+            {
+                for (int x = 0; x < smallWidth; x++)
+                {
+                    int si = (y * smallWidth + x) * 4;
+                    int bi = ((y + oy) * bigWidth + x + ox) * 4;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        max = Math.Max(max, Math.Abs(small[si + k] - big[bi + k]));
+                    }
+                }
+            }
+            return max;
+        }
+
         private sealed class CountingApi : IGreyCardViewportApi
         {
             private readonly IGreyCardViewportApi _inner;

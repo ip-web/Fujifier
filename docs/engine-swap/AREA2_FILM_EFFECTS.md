@@ -74,18 +74,52 @@ changes nothing and keeps the viewport on the CPU finish. That is a
 conservative test, not a render difference. `GreyCardFilmNativeTests`
 holds a fully specified neutral film to the default render byte for byte.
 
-## CPU-only viewport
+## The viewport
 
-The WGSL viewport has no film stage, so `GreyCardViewportHost`'s
-`FinishIsGpuCompatible` is false while the film section is non-neutral and
-the GPU host is bypassed: the frame comes from the CPU finish. During an
-explicit slider drag the editor schedules an interactive CPU draft and a
-debounced full settle (`PhotoEditorViewModel.ScheduleRender`); a
-film edit takes that CPU draft path with the status reason "…or film
-effects", and the settle runs after the drag. Request-to-frame is
-therefore the CPU draft's latency, not the GPU's, and the presented
-cadence is one coalesced draft at a time: a new tick marks the loop dirty
-and only the latest edit is drawn.
+The film has a WGSL stage in pass A of the two-pass viewport, above the
+develop marker and in the CPU's order: after the masks read the source,
+before the detail bands, the white balance and the exposure. The two glows
+are drawn first, at half of each side, into four `Rgba16Float` planes (the
+seed, two ping-pong planes, and the halation's result; the diffusion's
+takes the seed's place once its blurs have read it): the seed is the
+admitted 2x2 mean through the highlight mask, each scale is the box blur
+applied twice an axis - clamping between passes exactly as the CPU's
+`box_blur` does, so the picture's edge matches and not only the interior -
+and a mix takes 0.6 of the tight scale and 0.4 of the wide, then the
+halation's core and tint or the diffusion's roll-off. The composite in
+`fs_main` screens them on, lifts the midtones, clamps to the picture's peak
+and applies the crossover: the CPU's `film_pixel` arithmetic.
+
+The glow's region is the pass A region on the full frame's
+half-resolution grid, so a pan inside the region neither recomputes nor
+shifts it; a film change or a new develop does. Pass A's region grows by
+the kernel's reach, derived from the same radius formula the CPU glow uses
+(`2 * (2r + 1) + 2` source pixels: the tent's support, the composite's
+bilinear tap, and the half-resolution grid's alignment).
+
+The diffusion clamps to the whole-frame picture peak, which is
+non-local: it is the largest admitted channel, scanned once when the
+picture is uploaded and carried in the draw's uniform, so no frame reads
+the source again for it.
+
+Memory is 32 bytes a half-resolution sample while the film acts (8 bytes a
+source pixel: about 481 MB at 60 MP, 14 MB at a 1600 px preview). It is
+reported by `gc_viewport_memory` as `film_bytes` and charged to the
+viewport's budget. A neutral plan allocates nothing, draws nothing and
+returns the pixel bit for bit.
+
+The CPU finish stays the reference and the fallback. `FUJIFY_VIEWPORT_FILM`
+(internal: `auto`, `gpu` or `cpu`) selects the path for the tests; there is
+no user-facing setting. In `auto` the host takes the GPU stage for the
+effects it covers and the CPU finish otherwise.
+
+During an explicit slider drag the editor schedules an interactive CPU draft and a
+debounced full settle (`PhotoEditorViewModel.ScheduleRender`); with
+`FUJIFY_VIEWPORT_FILM=cpu` a film edit takes that CPU draft path with the
+status reason "…or film effects", and the settle runs after the drag.
+Request-to-frame is therefore the CPU draft's latency, not the GPU's, and the
+presented cadence is one coalesced draft at a time: a new tick marks the
+loop dirty and only the latest edit is drawn.
 
 While a drag moves the film's spatial block (the halation or diffusion
 amounts, or their shaping fields), the interactive CPU draft renders a
