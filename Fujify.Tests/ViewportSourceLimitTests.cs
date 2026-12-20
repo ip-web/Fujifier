@@ -97,6 +97,22 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ReducedSize_ShouldNotOverflowForHugeDimensions()
+        {
+            // width + factor - 1 overflows int for these; the long arithmetic
+            // answers ceil(long side / smallest factor) without wrapping.
+            Assert.Equal(
+                (4096, 1),
+                ViewportSourceLimit.ReducedSize(int.MaxValue, 1, 4096));
+            Assert.Equal(
+                (8192, 8192),
+                ViewportSourceLimit.ReducedSize(int.MaxValue, int.MaxValue, 8192));
+            Assert.Equal(
+                (1, 1),
+                ViewportSourceLimit.ReducedSize(int.MaxValue, int.MaxValue, 1));
+        }
+
+        [Fact]
         public void ReduceToTextureSide_ShouldReturnNullWhenTheSourceAlreadyFits()
         {
             // Null means "keep your array": the caller's source is not copied.
@@ -119,6 +135,19 @@ namespace Fujify.Tests
                 new float[2 * 2 * 3], 0, 2, 2, out _, out _));
             Assert.Null(ViewportSourceLimit.ReduceToTextureSide(
                 new float[2 * 2 * 3], 2, -1, 2, out _, out _));
+        }
+
+        [Fact]
+        public void ReduceToTextureSide_ShouldRefuseHugeDimensionsInsteadOfOverflowing()
+        {
+            // More pixels than a managed array can hold: refused before any
+            // allocation, and the required length is compared in long.
+            Assert.Null(ViewportSourceLimit.ReduceToTextureSide(
+                new float[3], int.MaxValue, 1, 4096, out _, out _));
+            Assert.Null(ViewportSourceLimit.ReduceToTextureSide(
+                new float[3], 100_000, 100_000, 4096, out _, out _));
+            Assert.Null(ViewportSourceLimit.ReduceToTextureSide(
+                new float[3], int.MaxValue, int.MaxValue, 4096, out _, out _));
         }
 
         [Fact]

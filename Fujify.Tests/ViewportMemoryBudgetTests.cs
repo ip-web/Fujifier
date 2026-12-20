@@ -268,6 +268,25 @@ namespace Fujify.Tests
             Assert.Equal(0, AndroidMemory.ParseMemAvailable(memInfo));
         }
 
+        [Theory]
+        [InlineData("MemAvailable: 9223372036854775807 kB\n")]  // long.MaxValue kB
+        [InlineData("MemAvailable: 9007199254740992 kB\n")]     // one past long.MaxValue / 1024
+        [InlineData("MemAvailable: 99999999999999999999 kB\n")] // does not parse
+        public void ParseMemAvailableShouldNotWrapAHugeValueToAPositiveByteCount(
+            string memInfo)
+        {
+            Assert.Equal(0, AndroidMemory.ParseMemAvailable(memInfo));
+        }
+
+        [Fact]
+        public void ParseMemAvailableShouldKeepTheLargestNonOverflowingValue()
+        {
+            // long.MaxValue / 1024 kB still fits in a long of bytes.
+            Assert.Equal(
+                (long.MaxValue / 1024) * 1024,
+                AndroidMemory.ParseMemAvailable("MemAvailable: 9007199254740991 kB\n"));
+        }
+
         [Fact]
         public void ParseMemAvailableShouldTolerateAMissingUnitAndCarriageReturns()
         {

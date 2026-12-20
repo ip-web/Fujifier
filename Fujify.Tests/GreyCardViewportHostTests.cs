@@ -540,15 +540,17 @@ namespace Fujify.Tests
         /// reports. The old source guard refused the whole source when its
         /// long edge was past the adapter's texture side, though the viewport
         /// already reduces an over-side upload by the least whole factor that
-        /// fits. The full source must still reach the plan, which owns the
-        /// decision.
+        /// fits. The plan is asked about that reduced size (what the upload
+        /// will hold, so the native integrated-mobile cap sees the reduced
+        /// pixels), and the source still stays on the GPU.
         /// </summary>
         [Theory]
-        [InlineData(2, 8192)]   // discrete, the wgpu default device limit
-        [InlineData(2, 16384)]  // discrete, a D3D12-class adapter
-        [InlineData(1, 8192)]   // integrated, the wgpu default device limit
-        [InlineData(1, 16384)]  // integrated, an Apple/Vulkan-class adapter
-        public async Task A9504WideSourceStaysOnTheGpu(int typeCode, int maxTexture)
+        [InlineData(2, 8192, 4752, 3168)]   // discrete, the wgpu default device limit
+        [InlineData(2, 16384, 9504, 6336)]  // discrete, a D3D12-class adapter
+        [InlineData(1, 8192, 4752, 3168)]   // integrated, the wgpu default device limit
+        [InlineData(1, 16384, 9504, 6336)]  // integrated, an Apple/Vulkan-class adapter
+        public async Task A9504WideSourceStaysOnTheGpu(
+            int typeCode, int maxTexture, int plannedWidth, int plannedHeight)
         {
             var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
             api.Adapter = api.Adapter! with
@@ -565,10 +567,11 @@ namespace Fujify.Tests
                 Assert.NotNull(result.Frame);
                 Assert.Null(result.FallbackReason);
                 Assert.Null(host.FailedReason);
-                // The whole source is planned; nothing refuses it first.
+                // The plan is asked about the reduced size the upload holds,
+                // never the pre-reduction source.
                 Assert.Equal(1, api.PlanCalls);
-                Assert.Equal(9504u, api.LastPlanSourceWidth);
-                Assert.Equal(6336u, api.LastPlanSourceHeight);
+                Assert.Equal((uint)plannedWidth, api.LastPlanSourceWidth);
+                Assert.Equal((uint)plannedHeight, api.LastPlanSourceHeight);
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Equal(1, api.SetSourceCalls);
                 Assert.Equal(1, engine.ReadCalls);
@@ -642,6 +645,78 @@ namespace Fujify.Tests
                 Assert.Equal(1, api.PlanCalls);
                 Assert.Equal(1, api.SetSourceCalls);
                 Assert.Equal(1, api.RenderCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ThePlanIsAskedAboutTheReducedSourceNotTheOriginal()
+        {
+            // The fake plan mimics the native integrated-mobile 26 MP cap: it
+            // answers CPU for a source past it. 9504x6336 (60 MP) reduces to
+            // 3168x2112 (6.7 MP) on a 4096-side adapter, so the host must ask
+            // the plan about the reduced size; a pre-reduction query would
+            // answer CPU and lose the GPU path.
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with
+            {
+                Type = GreyCardNative.GreyCardViewportAdapterType.Integrated,
+                MaxTexture2d = 4096
+            };
+            api.Plan = (sourceWidth, sourceHeight, _) =>
+                (ulong)sourceWidth * sourceHeight >
+                    GreyCardViewportHost.IntegratedSourceCapPixels
+                    ? Plan(GreyCardNative.GreyCardViewportMode.Cpu,
+                        "source past the integrated mobile cap")
+                    : Plan(GreyCardNative.GreyCardViewportMode.SinglePass);
+            engine.MaxDevelopPixels = 64 * 1024;
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(host,
+                    Request(sourceWidth: 9504, sourceHeight: 6336), CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Null(host.FailedReason);
+                Assert.Equal(1, api.PlanCalls);
+                Assert.Equal(3168u, api.LastPlanSourceWidth);
+                Assert.Equal(2112u, api.LastPlanSourceHeight);
+                Assert.NotEqual(9504u, api.LastPlanSourceWidth);
+                Assert.NotEqual(6336u, api.LastPlanSourceHeight);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, api.RenderCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ANonMultipleReductionRemapsTheViewByTheExactFactor()
+        {
+            // 5001 wide on a 4096 adapter: factor 2, but the reduced width is
+            // 2501 (rounded up), so the width ratio is not exactly 1/2. The
+            // native reduce maps picture pixel p to p / 2, so the view must be
+            // remapped by 0.5, not by 2501/5001.
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(host,
+                    Request(sourceWidth: 5001, sourceHeight: 101, zoom: 0.5f,
+                        centerX: 1000f, centerY: 50f),
+                    CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(2501u, api.LastSourceWidth);
+                Assert.Equal(51u, api.LastSourceHeight);
+                // The exact factor: zoom / 0.5, centre * 0.5.
+                Assert.Equal(1f, api.LastZoom);
+                Assert.Equal(500f, api.LastCenterX);
+                Assert.Equal(25f, api.LastCenterY);
+                // The rounded width ratio would answer a different zoom.
+                float widthRatio = 2501f / 5001f;
+                Assert.NotEqual(0.5f, widthRatio);
+                Assert.NotEqual(0.5f / widthRatio, api.LastZoom);
             }
             finally { host.Dispose(); }
         }
