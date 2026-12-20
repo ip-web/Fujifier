@@ -17,8 +17,10 @@ exposed and shaped with the scene it came from, not with the displayed
 picture.
 
 The glow pass is whole-frame at half of each side (a 2x2 mean per
-sample). A 100 % ROI render therefore runs it over the whole picture and
-crops afterwards, exactly as the S41 optical finish does.
+sample). On the CPU finish a 100 % ROI render therefore runs it over the
+whole picture and crops afterwards, exactly as the S41 optical finish
+does; the GPU viewport draws it over pass A's region instead (see "The
+viewport").
 
 ## The controls
 
@@ -56,8 +58,34 @@ luminance about mid grey, applied as a gain normalised to the pixel's own
 luminance. For a color of positive luminance it preserves luminance
 exactly; a black (or non-positive-luminance) pixel falls back to the
 gain's weighted mean, which does not preserve it. It composes with the
-global white balance instead of replacing it, and the Fujifilm
-`WbShiftRed/Blue` recipe shift stays a separate control.
+global white balance instead of replacing it. The Fujifilm
+`WbShiftRed/Blue` fine shift stays a separate control: its editor sliders
+were retired in Stage 4 (see "Retired controls"), but the fields are
+still mapped into the develop's white-balance target and are still used
+by the camera HUD and recipe import.
+
+## Retired controls
+
+Stage 4 moved the overlapping sliders out of the editor inspector
+(`DECISIONS.md` D14). Three controls are no longer shown there:
+
+- **Optical Effects - Halation** and **Highlight Diffusion**, the S41
+  display-referred stage (`S41_OPTICAL_EFFECTS.md`). Bleach Bypass and
+  Fade stay visible in that group.
+- **Fujifilm R/B shift** (`WbShiftRed`/`WbShiftBlue`) in the film-recipe
+  white-balance block.
+
+An old edit does not change: the fields stay in `RawEditParameters`,
+stay saved, and still render. The CPU finish still applies the S41
+halation and highlight diffusion, the R/B shift still moves the
+white-balance target, and the camera HUD and recipe import still read and
+write the shift.
+
+The **Film Effects** group is the one place to adjust halation,
+diffusion and red/blue crossover now. Its Halation, Diffusion and
+White-balance crossover controls are the visible versions of the same
+three ideas; they are different maths, not converted values, so an old
+value is never moved into them.
 
 ## Neutral is a no-op
 
@@ -137,8 +165,7 @@ tick, with the same latest-wins rule as any other finish control: one request
 in flight, a new tick only marks the loop dirty, and the latest edit is the
 one drawn.
 
-The CPU finish is still the reference and the fallback. With
-`FUJIFY_VIEWPORT_FILM=cpu`, or when the host cannot draw the view, a film
+With `FUJIFY_VIEWPORT_FILM=cpu`, or when the host cannot draw the view, a film
 edit takes the interactive CPU draft path with the status reason "…or film
 effects", and that draft renders the whole film: both glows and the
 crossover. There is no glow-less draft. The settle after the drag still runs
@@ -156,7 +183,7 @@ the whole slider spans about 1–3 samples, so radius changes are barely
 visible there; judge the radius at 100 % or on an export, where a 61 MP
 frame reaches the 8-sample clamp.
 
-## Memory
+## Memory (CPU finish)
 
 One channel is processed at a time: the glow pass holds one shared work
 plane plus three channel output planes per acting effect, plus a scratch

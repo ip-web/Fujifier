@@ -194,8 +194,8 @@ Nothing was regenerated.
 Localization: no string was removed. The hidden controls' keys stay in all
 12 dictionaries and in `translation-review.json`, so the manifest tests are
 untouched. `EditorWbShiftRed/Blue` are still used by the camera HUD;
-`EditorHalation`/`EditorHighlightDiffusion` are kept for the hidden
-controls.
+`EditorHalation`/`EditorHighlightDiffusion` are now unused in code - their
+keys are kept only so no localization string is removed.
 
 Reset/clear audit:
 
