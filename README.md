@@ -107,7 +107,7 @@ flowchart LR
 
 ### 🖥️ Editor Viewport Rendering
 
-On **Windows x64** the editor's fitted and zoomed previews use the GPU viewport in **Auto** mode by default. The Viewport rendering row shows **Auto (default)** until you choose a mode yourself. Windows ARM64, macOS, Linux, Android and iOS stay on the CPU preview by default.
+On **Windows x64, Android and macOS** the editor's fitted and zoomed previews use the GPU viewport in **Auto** mode by default. The Viewport rendering row shows **Auto (default)** until you choose a mode yourself. Windows ARM64, Linux and iOS stay on the CPU preview by default.
 
 To force the CPU preview:
 

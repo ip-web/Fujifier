@@ -33,7 +33,7 @@ namespace Fujify.ViewModels
 {
     /// <summary>
     /// V3: the GPU viewport host in the editor preview. Auto is the
-    /// platform default on Android and Windows x64; every other platform
+    /// platform default on Android, Windows x64 and macOS; every other platform
     /// defaults to CPU. When CPU is effective nothing here runs. When enabled the whole
     /// view and the zoomed ROI ask the host first;
     /// a plan that says CPU, a refused create, a lost device or any

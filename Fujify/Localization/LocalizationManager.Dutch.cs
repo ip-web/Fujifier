@@ -557,7 +557,7 @@ namespace Fujify.Localization
             dict["EditorToolHeal"] = "Retouche";
             dict["EditorToolRedEye"] = "Rode ogen";
             dict["EditorViewportRendering"] = "Viewport-weergave";
-            dict["EditorViewportRenderingDesc"] = "Kies hoe de editor de passende en ingezoomde voorbeeldweergave tekent: CPU is het veiligst, Auto gebruikt de GPU indien ondersteund en is de standaard op Windows x64, GPU forceert deze. Kies hier CPU of stel FUJIFY_VIEWPORT_HOST=cpu in om de CPU-voorbeeldweergave te forceren.";
+            dict["EditorViewportRenderingDesc"] = "Kies hoe de editor de passende en ingezoomde voorbeeldweergave tekent: CPU is het veiligst, Auto gebruikt de GPU wanneer het apparaat die ondersteunt, GPU forceert deze. Kies hier CPU of stel FUJIFY_VIEWPORT_HOST=cpu in om de CPU-voorbeeldweergave te forceren.";
             dict["EditorViewportRenderingAuto"] = "Automatisch";
             dict["EditorViewportRenderingAutoDefault"] = "Automatisch (standaard)";
             dict["EditorViewportRenderingGpu"] = "GPU";

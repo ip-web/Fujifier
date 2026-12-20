@@ -217,9 +217,13 @@ namespace Fujify.Services.PhotoEditor
     /// <c>GlobalMemoryStatusEx</c>; Android reads <c>/proc/meminfo</c>'s
     /// <c>MemAvailable</c> (the kernel's own estimate of what a new
     /// allocation can take, the right number for a shared phone pool);
-    /// elsewhere the available system memory comes from
-    /// <see cref="GC.GetGCMemoryInfo"/> and the GPU side from the platform's
-    /// best effort (Linux DRM sysfs, nothing on macOS or Android).
+    /// macOS reads libSystem's host VM statistics (free, inactive and
+    /// speculative pages times the page size, the same view of the shared
+    /// pool); elsewhere the available system memory comes from
+    /// <see cref="GC.GetGCMemoryInfo"/>. The GPU side is the platform's best
+    /// effort: DXGI on Windows, DRM sysfs on Linux, and nothing on Android
+    /// or macOS, where no per-process budget is reachable without GPU
+    /// bindings.
     /// </summary>
     internal sealed class ViewportMemoryProbe : IViewportMemoryProbe
     {
@@ -256,10 +260,23 @@ namespace Fujify.Services.PhotoEditor
                     budget, used, systemAvailable,
                     budget > 0 ? "drm-sysfs" : "system", budget);
             }
-            // macOS: the Metal heap size is only reachable through Metal
-            // bindings this core does not carry. The adapter-reported
-            // limits are per allocation, so the system RAM part is the
-            // only honest input there.
+            if (OperatingSystem.IsMacOS())
+            {
+                // Metal has no per-process budget query a non-Metal process
+                // can use; the host's own VM statistics are the honest view
+                // of the shared CPU/GPU pool.
+                long hostAvailable = MacOsMemory.AvailableBytes();
+                if (hostAvailable > 0)
+                {
+                    return new ViewportMemorySnapshot(0, 0, hostAvailable, "host-statistics");
+                }
+            }
+            // macOS (only when the host statistics failed): Metal's
+            // recommendedMaxWorkingSetSize is reachable only through Metal
+            // bindings this core does not carry, and it is not a
+            // per-allocation budget anyway. The GPU fields stay 0, so
+            // ViewportMemoryBudget.Compute gives an integrated (Metal)
+            // adapter 87.5% of the available system pool.
             return new ViewportMemorySnapshot(0, 0, systemAvailable, "system");
         }
 
