@@ -783,6 +783,7 @@ fn patch_0034_film_gpu_stage_markers_remain() {
         "the_crossover_preserves_luminance",
         "the_diffusion_reuse_path_is_the_halations_mask",
         "the_diffusion_clamps_to_the_pictures_peak",
+        "film_edits_at_a_fixed_view_reuse_their_planes_and_readback",
     ] {
         assert!(tests.contains(marker), "0034 lost: {marker}");
     }

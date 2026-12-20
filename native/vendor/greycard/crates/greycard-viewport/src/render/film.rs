@@ -579,7 +579,8 @@ impl Film {
                 halation,
                 ping,
             );
-        }        self.draws += 1;
+        }
+        self.draws += 1;
         queue.submit(Some(encoder.finish()));
         self.held = Some(Held {
             key,

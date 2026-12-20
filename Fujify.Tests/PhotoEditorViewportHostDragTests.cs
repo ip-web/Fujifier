@@ -118,11 +118,13 @@ namespace Fujify.Tests
             public int PrepareCalls;
             public int ReadCalls;
             public float LastPreparedContrast;
+            public float LastPreparedHalation;
 
             public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect)
             {
                 PrepareCalls++;
                 LastPreparedContrast = edit.Contrast;
+                LastPreparedHalation = edit.Film.HalationAmount;
             }
 
             public float[]? ReadDevelopedWorkingPicture(
@@ -324,6 +326,64 @@ namespace Fujify.Tests
             // The status names the CPU path; the previous GPU label is gone.
             Assert.StartsWith("CPU:", drag.Vm.ViewportHostStatus);
             Assert.DoesNotContain("GPU:", drag.Vm.ViewportHostStatus);
+        }
+
+        [Fact]
+        public async Task AFilmDragIsDrawnByTheWarmHostWithoutReDevelop()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var drag = CreateDragVm();
+
+            drag.Vm.BeginInteractiveEdit();
+            drag.Vm.FilmHalationAmount = 55f;
+            await AwaitDragAsync(drag.Vm);
+
+            Assert.True(drag.Vm.HostDragUsedForTests);
+            Assert.Null(drag.Vm.InteractiveCpuReasonForTests);
+            Assert.Equal(1, drag.Engine.ReadCalls);
+            Assert.Equal(1, drag.Api.SetSourceCalls);
+            Assert.Equal(1, drag.Api.RenderCalls);
+            Assert.Equal(55f, drag.Engine.LastPreparedHalation);
+            Assert.StartsWith("GPU:", drag.Vm.ViewportHostStatus);
+            // The film is finish-only: the host drew it, the CPU draft did not.
+            Assert.False(await drag.Seam.WaitForAsync(
+                record => record.Request.IsInteractiveDraft, TimeSpan.Zero));
+        }
+
+        [Fact]
+        public async Task AFilmDragStaysOnTheFullFilmCpuDraftWhenTheFilmPathIsCpu()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var drag = CreateDragVm();
+            string? before = Environment.GetEnvironmentVariable(
+                ViewportFilmPath.EnvironmentVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(ViewportFilmPath.EnvironmentVariable, "cpu");
+                drag.Vm.BeginInteractiveEdit();
+                drag.Vm.FilmHalationAmount = 55f;
+                bool drafted = await drag.Seam.WaitForAsync(
+                    record => record.Request.IsInteractiveDraft &&
+                        Math.Abs(record.Edit.Film.HalationAmount - 55f) < 0.01f,
+                    TimeSpan.FromSeconds(10));
+
+                Assert.True(drafted, "the film drag never reached the CPU draft");
+                Assert.False(drag.Vm.HostDragUsedForTests);
+                Assert.Contains("film effects", drag.Vm.InteractiveCpuReasonForTests);
+                Assert.Equal(0, drag.Api.RenderCalls);
+                PreviewRecord draft = drag.Seam.Last(record =>
+                    record.Request.IsInteractiveDraft &&
+                    Math.Abs(record.Edit.Film.HalationAmount - 55f) < 0.01f);
+                // The CPU draft carries the whole film, not a glow-less copy.
+                Assert.Equal(55f, draft.Edit.Film.HalationAmount, 3);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    ViewportFilmPath.EnvironmentVariable, before);
+            }
         }
 
         [Fact]

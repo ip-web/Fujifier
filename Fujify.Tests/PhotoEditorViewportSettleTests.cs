@@ -312,8 +312,13 @@ namespace Fujify.Tests
             };
         }
 
+        /// <summary>With no host to draw the frame, a film-spatial drag still
+        /// runs the CPU draft, and the draft carries the whole film: both
+        /// glows and the crossover. The glow is only skipped when the host
+        /// draws the drag through the GPU stage; the CPU draft always renders
+        /// the whole film.</summary>
         [Fact]
-        public async Task AFilmSpatialDragDraftsWithoutTheGlowButWithTheWbCrossover()
+        public async Task AFilmSpatialDragDraftsWithTheFullFilmWhenTheHostIsUnavailable()
         {
             AvaloniaTestHost.EnsureInitialized();
             SynchronizationContext.SetSynchronizationContext(null);
@@ -332,26 +337,34 @@ namespace Fujify.Tests
                     vm.FilmHalationAmount = 55f;
                     bool drafted = await seam.WaitForAsync(
                         record => record.Request.IsInteractiveDraft &&
-                            Math.Abs(record.Edit.Film.HalationAmount) < 0.01f,
+                            Math.Abs(record.Edit.Film.HalationAmount - 55f) < 0.01f,
                         TimeSpan.FromSeconds(10));
                     Assert.True(drafted,
                         "the film-spatial drag never reached the CPU draft render");
 
                     PreviewRecord draft = seam.Last(record =>
                         record.Request.IsInteractiveDraft &&
-                        Math.Abs(record.Edit.Film.HalationAmount) < 0.01f);
-                    // Both glows are dropped from the draft...
-                    Assert.Equal(0f, draft.Edit.Film.HalationAmount, 3);
-                    Assert.Equal(0f, draft.Edit.Film.DiffusionAmount, 3);
-                    // ...while the pointwise crossover and the shaping fields
-                    // stay as the edit has them.
+                        Math.Abs(record.Edit.Film.HalationAmount - 55f) < 0.01f);
+                    // The draft is the drag's edit, glow included.
+                    Assert.Equal(55f, draft.Edit.Film.HalationAmount, 3);
+                    Assert.Equal(20f, draft.Edit.Film.DiffusionAmount, 3);
                     Assert.Equal(15f, draft.Edit.Film.WbAmount, 3);
                     Assert.Equal(10f, draft.Edit.Film.WbShadow, 3);
                     Assert.Equal(-8f, draft.Edit.Film.WbHighlight, 3);
                     Assert.Equal(60f, draft.Edit.Film.HalationRadius, 3);
                     Assert.Equal(45f, draft.Edit.Film.DiffusionRadius, 3);
 
-                    // The draft edit is a copy: the photo keeps the glow.
+                    // The engine caps an interactive draft at 900 px, which
+                    // the requested draft size here does not show, so a draft
+                    // drawing the glow still asks for the full settle.
+                    Task? draftTask = (Task?)GetField(vm, "_interactiveDraftTask");
+                    if (draftTask != null)
+                    {
+                        await draftTask.WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+                    Assert.True((bool)GetField(vm, "_interactiveNeedsFullSettle")!);
+
+                    // The draft edit is a copy: the photo keeps the same values.
                     Assert.Equal(55f, vm.SelectedPhoto!.EditParameters.Film.HalationAmount, 3);
                     Assert.Equal(20f, vm.SelectedPhoto.EditParameters.Film.DiffusionAmount, 3);
                 }
@@ -409,7 +422,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task AFilmDragThatLeavesTheSpatialBlockAloneKeepsTheGlow()
+        public async Task AFilmCrossoverDragDraftsTheWholeFilm()
         {
             AvaloniaTestHost.EnsureInitialized();
             SynchronizationContext.SetSynchronizationContext(null);
@@ -425,8 +438,6 @@ namespace Fujify.Tests
                 vm.BeginInteractiveEdit();
                 try
                 {
-                    // The crossover is pointwise, so it does not make the
-                    // draft pay for the glow.
                     vm.FilmWbAmount = 30f;
                     bool drafted = await seam.WaitForAsync(
                         record => record.Request.IsInteractiveDraft &&
@@ -438,6 +449,7 @@ namespace Fujify.Tests
                     PreviewRecord draft = seam.Last(record =>
                         record.Request.IsInteractiveDraft &&
                         Math.Abs(record.Edit.Film.WbAmount - 30f) < 0.01f);
+                    Assert.Equal(30f, draft.Edit.Film.WbAmount, 3);
                     Assert.Equal(40f, draft.Edit.Film.HalationAmount, 3);
                     Assert.Equal(20f, draft.Edit.Film.DiffusionAmount, 3);
                 }

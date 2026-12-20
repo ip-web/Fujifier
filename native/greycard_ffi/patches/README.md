@@ -335,6 +335,9 @@ vendored tree is the copy's current state with these patches already applied.
   the picture's peak, and the crossover preserves the pixel's luminance.
   `greycard-render` makes `wb_crossover` public for that last check: it
   is the reference the shader's crossover is the port of.
+  Stage 3 adds the live-drag allocation check: a sequence of film edits at
+  a fixed view draws the glow again each time, while the glow planes, the
+  pass A intermediate and the read-back staging buffer are each made once.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
