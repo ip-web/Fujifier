@@ -3008,7 +3008,10 @@ Vulkan adapter must show `CPU: …` and keep the editor usable.
 
 ## Apple GPU viewport (macOS and iOS)
 
-Recorded 2026-12-21. Nothing Apple was executed
+Recorded 2026-12-21. This section describes the Apple GPU viewport once the
+macOS host, iOS host and trackpad-adapter work is integrated on
+`feature/apple-gpu-host`; on this branch alone some of the described pieces live
+on separate stage branches. Nothing Apple was executed
 in this environment (no Mac, iPhone or simulator, and GitHub Actions cannot run
 locally): every runtime line below is UNVERIFIED until the first CI run and the
 device checklist pass. Only the workflow YAML parse was run here.
@@ -3106,24 +3109,29 @@ absent/software adapter or a 2D side below 2048 is refused.
 
 ### The first Apple CI run must prove
 
+What the workflows can observe without a UI:
+
 1. The `apple` job builds every slice with Metal resolved (the preflight passes
    for each Apple target).
 2. The `heads` job's macOS native self-test is green
    (`FUJIFY_SELFTEST abi=10 fingerprint=<FINGERPRINT.txt> engine=GreyCard`).
-3. The iOS simulator head launches and, with a RAW open, the viewport logs
-   `from os-proc-available`.
-4. The capsule shows the Metal line (`GPU: <adapter> · Metal · ...`).
+3. The unsigned iOS device and simulator heads build.
+4. The simulator app installs and launches (the `simctl` self-test step).
 
-The iOS simulator has been the long-unverified step: past runs built and
-installed the app, but it exited about 13 s after launch with no managed stdout
-(see the platform matrix above). The first run must either clear that or record
-the new failure.
+The simulator step runs the native self-test with no RAW open and no UI, so it
+does not exercise the viewport: neither the memory-source log nor the capsule
+line can appear there. The iOS simulator has been the long-unverified step:
+past runs built and installed the app, but it exited about 13 s after launch
+with no managed stdout (see the platform matrix above). The first run must
+either clear that or record the new failure.
 
 ### Manual device checklist (UNVERIFIED)
 
-- macOS: open a RAW, confirm the capsule shows Metal, drag the
+- macOS: open a RAW, confirm the capsule shows Metal and the host log line
+  `viewport memory budget ... from host-statistics`, drag the
   Exposure/Contrast sliders, trackpad-pinch on a detail, and two-finger scroll
   in a panel (the panel scrolls, the image does not zoom).
-- iOS: install on a device, confirm the capsule shows Metal, drag sliders,
-  pinch around a detail, lift one finger and pan without a jump, and open a
-  60 MP RAW without a memory kill.
+- iOS: install on a device, confirm the capsule shows Metal and the host log
+  line `... from os-proc-available`, drag sliders, pinch around a detail, lift
+  one finger and pan without a jump, and open a 60 MP RAW without a memory
+  kill.
