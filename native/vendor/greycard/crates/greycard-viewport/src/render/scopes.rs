@@ -669,6 +669,9 @@ impl Renderer {
                 t
             }
         };
+        // The analysis is of the finished picture, the film among it: its
+        // glow is the whole source's, read once here and kept.
+        self.sync_film(whole, None);
         let readback = self.scopes.slot(slot);
         let bytes = (taken.scope.bin_count() * 4) as u64;
         self.queue.write_buffer(

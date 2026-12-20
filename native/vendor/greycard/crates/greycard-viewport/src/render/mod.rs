@@ -20,6 +20,9 @@ use greycard_gpu::wgpu as gpu;
 use greycard_render::finish::{DepthRef, Local, MAX_LOCALS, RasterRef, Source};
 
 mod draw;
+mod film;
+#[cfg(test)]
+mod film_tests;
 mod inputs;
 mod lend;
 #[cfg(test)]
@@ -198,6 +201,12 @@ pub struct View {
     /// only when the allocation changes; the finish carries the strength
     /// and the hue preservation. `None` is GreyCard's own curve.
     pub fujifilm: Option<Arc<greycard_render::fujifilm::FujifilmFinish>>,
+    /// The linear-light film stage's plan ([`greycard_render::finish::FilmPlan`]):
+    /// the halation, diffusion and white-balance crossover, at the start of
+    /// the finish on the developed picture. Neutral is an exact no-op: the
+    /// shader's composite returns the pixel unchanged and the glow draws
+    /// nothing.
+    pub film: greycard_render::finish::FilmPlan,
 }
 
 /// The look table on the GPU, and what the shader needs beside it.
@@ -297,6 +306,7 @@ impl View {
             profile_tone: None,
             source_turn: 0,
             fujifilm: None,
+            film: greycard_render::finish::FilmPlan::NEUTRAL,
         }
     }
 
@@ -317,6 +327,7 @@ impl View {
             vignette: edit.vignette,
             grain: edit.grain,
             output_sharpen: edit.output_sharpen,
+            film: greycard_render::finish::FilmPlan::of(&edit.film),
             ..View::blank()
         }
     }
@@ -449,6 +460,8 @@ pub struct Renderer {
     most_taps: u32,
     /// The output sharpen's passes and targets.
     osharp: osharp::OutputSharpen,
+    /// The film stage's glow passes, planes and region.
+    film: film::Film,
     /// The developed picture in memory while its texture is lent to the
     /// card for a model's run, a stand-in drawn meanwhile
     /// ([`Renderer::lend`]).
@@ -456,6 +469,12 @@ pub struct Renderer {
     /// Whether the target's bytes are handed back in BGRA order for a
     /// host whose bitmap is Bgra8888 ([`Renderer::set_out_bgra`]).
     out_bgra: bool,
+    /// The developed picture's largest admitted channel, which the film
+    /// diffusion clamps to: scanned once when the picture goes up, never
+    /// read from the source again. Infinite for a source set as a texture,
+    /// whose pixels are not here to scan, so the clamp is skipped rather
+    /// than guessed.
+    source_peak: f32,
     /// The staging buffer the last read back mapped, with its size: a
     /// steady host reuses it instead of allocating one a frame. Cleared
     /// when a wait fails, since a buffer whose mapping is still pending
@@ -775,6 +794,28 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // The film glow's halation and diffusion planes, read by
+                // the composite above the display transform.
+                gpu::BindGroupLayoutEntry {
+                    binding: 20,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
@@ -861,6 +902,7 @@ impl Renderer {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
+        let film = film::Film::new(device, queue, &sampler);
         let lut_sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("display lut"),
             mag_filter: gpu::FilterMode::Linear,
@@ -919,8 +961,10 @@ impl Renderer {
             gamut_marks: false,
             most_taps: minify::MOST_TAPS,
             osharp,
+            film,
             lent: None,
             out_bgra: false,
+            source_peak: f32::INFINITY,
             readback: std::sync::Mutex::new(None),
             #[cfg(test)]
             readback_allocs: std::sync::atomic::AtomicU64::new(0),

@@ -740,3 +740,43 @@ fn patch_0033_wb_crossover_markers_remain() {
         "0033 patch lost its marker"
     );
 }
+
+#[test]
+fn patch_0034_film_gpu_stage_markers_remain() {
+    let shader = read("native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl");
+    for marker in [
+        "film_halation: texture_2d<f32>",
+        "film_diffusion: texture_2d<f32>",
+        "fn film_pixel(",
+        "fn film_glow_at(",
+        "film_region: vec4<f32>",
+    ] {
+        assert!(shader.contains(marker), "0034 lost: {marker}");
+    }
+    let film = read("native/vendor/greycard/crates/greycard-viewport/src/render/film.rs");
+    for marker in [
+        "struct FilmParams",
+        "pub(super) fn sync(",
+        "pub(super) fn film_reach(",
+        "pub(super) fn release(&mut self)",
+    ] {
+        assert!(film.contains(marker), "0034 lost: {marker}");
+    }
+    let passes = read("native/vendor/greycard/crates/greycard-viewport/src/film.wgsl");
+    for marker in ["fn fs_seed(", "fn fs_blur_across(", "fn fs_blur_down("] {
+        assert!(passes.contains(marker), "0034 lost: {marker}");
+    }
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    assert!(
+        finish.contains("pub fn glow_radius("),
+        "0034 lost: the shared radius kernel"
+    );
+    assert!(
+        read("native/greycard_ffi/src/viewport.rs").contains("pub film_bytes: u64"),
+        "0034 lost: the memory report's film bytes"
+    );
+    assert!(
+        patch("0034-film-gpu-stage.patch").contains("fn film_pixel("),
+        "0034 patch lost its marker"
+    );
+}

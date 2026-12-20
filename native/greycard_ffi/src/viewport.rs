@@ -93,6 +93,9 @@ pub const GC_VIEWPORT_LIVE_OUTPUT_SHARPEN: u32 = 1 << 11;
 /// Color Chrome and FX Blue ride the shader's Fujifilm stage on the
 /// encoded LUT output, so a drag draws them live.
 pub const GC_VIEWPORT_LIVE_COLOR_CHROME: u32 = 1 << 12;
+/// S48 Stage 1: the linear-light film effects have their own stage in pass
+/// A (the glow pre-passes and the composite), so a film drag draws live.
+pub const GC_VIEWPORT_LIVE_FILM: u32 = 1 << 13;
 pub const GC_VIEWPORT_LIVE_CONTROLS: u32 = GC_VIEWPORT_LIVE_EXPOSURE
     | GC_VIEWPORT_LIVE_TONE
     | GC_VIEWPORT_LIVE_WHITE_BALANCE
@@ -105,7 +108,8 @@ pub const GC_VIEWPORT_LIVE_CONTROLS: u32 = GC_VIEWPORT_LIVE_EXPOSURE
     | GC_VIEWPORT_LIVE_GRAIN
     | GC_VIEWPORT_LIVE_GEOMETRY
     | GC_VIEWPORT_LIVE_OUTPUT_SHARPEN
-    | GC_VIEWPORT_LIVE_COLOR_CHROME;
+    | GC_VIEWPORT_LIVE_COLOR_CHROME
+    | GC_VIEWPORT_LIVE_FILM;
 
 /// The control groups that wait for the CPU: the last cached detail
 /// result is frozen during the drag and refreshed on release.
@@ -229,6 +233,8 @@ pub struct GcViewportMemory {
     pub transfer_bytes: u64,
     /// V2: the two-pass intermediate, 0 for a single-pass viewport.
     pub intermediate_bytes: u64,
+    /// The film stage's glow planes held, 0 while the film is neutral.
+    pub film_bytes: u64,
     pub total_bytes: u64,
 }
 
@@ -1112,6 +1118,7 @@ pub unsafe extern "C" fn gc_viewport_memory(
         } else {
             0
         };
+        let film_bytes = viewport.renderer.film_memory();
         unsafe {
             *out = GcViewportMemory {
                 struct_size: std::mem::size_of::<GcViewportMemory>() as u32,
@@ -1121,11 +1128,13 @@ pub unsafe extern "C" fn gc_viewport_memory(
                 lut_bytes,
                 transfer_bytes,
                 intermediate_bytes,
+                film_bytes,
                 total_bytes: source_bytes
                     + target_bytes
                     + lut_bytes
                     + transfer_bytes
-                    + intermediate_bytes,
+                    + intermediate_bytes
+                    + film_bytes,
             }
         };
         crate::GC_OK
@@ -1419,7 +1428,7 @@ mod tests {
             gc_viewport_capability(&request, &mut caps, error.as_mut_ptr().cast(), error.len())
         };
         assert_eq!(code, crate::GC_OK, "capability: {}", error_text(&error));
-        assert_eq!(caps.live_controls.count_ones(), 13, "the live controls");
+        assert_eq!(caps.live_controls.count_ones(), 14, "the live controls");
         assert_eq!(caps.frozen_controls.count_ones(), 12, "the frozen controls");
         let end = caps.adapter_name.iter().position(|b| *b == 0).unwrap_or(128);
         let name = String::from_utf8_lossy(&caps.adapter_name[..end]).into_owned();
@@ -1759,6 +1768,21 @@ mod tests {
         edit.grain.amount = 0.4;
         edit.output_sharpen.enabled = true;
         edit.output_sharpen.amount = 0.6;
+        // The linear-light film stage's three effects, so the shader's pass-A
+        // composite and its glow passes are held to the CPU's `film_glow`
+        // and `film_pixel` as well.
+        edit.film.halation_amount = 0.6;
+        edit.film.halation_threshold = 0.3;
+        edit.film.halation_radius = 0.5;
+        edit.film.halation_core = 0.3;
+        edit.film.diffusion_amount = 0.5;
+        edit.film.diffusion_threshold = 0.3;
+        edit.film.diffusion_radius = 0.5;
+        edit.film.diffusion_rolloff = 0.4;
+        edit.film.diffusion_mid_lift = 0.2;
+        edit.film.wb_amount = 0.5;
+        edit.film.wb_shadow = 0.6;
+        edit.film.wb_highlight = -0.4;
         let mut json = edit.to_json();
         json.pop();
         json.push_str(
@@ -1887,6 +1911,7 @@ mod tests {
             lut_bytes: 0,
             transfer_bytes: 0,
             intermediate_bytes: 0,
+            film_bytes: 0,
             total_bytes: 0,
         };
         assert_eq!(unsafe { gc_viewport_memory(viewport, &mut memory) }, crate::GC_OK);

@@ -212,6 +212,20 @@ struct Params {
     /// whose bitmap is Bgra8888: the fragment entries swap red and blue
     /// at their final writes. Zero for every other draw.
     out_bgra: [f32; 4],
+    /// The film stage: in x whether it acts at all, in y the halation's
+    /// amount, in z the diffusion's, in w the crossover's.
+    film: [f32; 4],
+    /// The halation's threshold and core, then its tint's red and green.
+    film_shape: [f32; 4],
+    /// The tint's blue, the diffusion's threshold, its roll-off and its
+    /// midtone lift.
+    film_shape2: [f32; 4],
+    /// The crossover's shadow and highlight tints, then the picture's
+    /// peak channel, which the diffusion clamps to.
+    film_wb: [f32; 4],
+    /// The half-resolution origin and size of the glow planes the
+    /// composite samples.
+    film_region: [f32; 4],
 }
 
 /// What of the picture and its overlays (the clipping paint, the
@@ -684,6 +698,21 @@ impl Renderer {
             fuji_from,
             fuji_cc,
             out_bgra: [if self.out_bgra { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            film: [
+                if v.film.acts() { 1.0 } else { 0.0 },
+                v.film.amount,
+                v.film.diffusion_amount,
+                v.film.wb_amount,
+            ],
+            film_shape: [v.film.threshold, v.film.core, v.film.tint[0], v.film.tint[1]],
+            film_shape2: [
+                v.film.tint[2],
+                v.film.diffusion_threshold,
+                v.film.diffusion_rolloff,
+                v.film.diffusion_mid_lift,
+            ],
+            film_wb: [v.film.wb_shadow, v.film.wb_highlight, self.source_peak, 0.0],
+            film_region: self.film.region(),
         };
         // The output sharpen on the developed picture drawn whole: not
         // on the camera's JPEG, nor a compare view's tile.
@@ -795,6 +824,8 @@ impl Renderer {
             let look_view = self.look.texture.create_view(&Default::default());
             let fuji_view = self.fuji.texture.create_view(&Default::default());
             let across_view = osharp::OutputSharpen::layers_view(across);
+            let halation_view = self.film.bindings().0.create_view(&Default::default());
+            let diffusion_view = self.film.bindings().1.create_view(&Default::default());
             let texture = |binding: u32, view| gpu::BindGroupEntry {
                 binding,
                 resource: gpu::BindingResource::TextureView(view),
@@ -850,6 +881,8 @@ impl Renderer {
                         binding: 19,
                         resource: self.fuji_tables.as_entire_binding(),
                     },
+                    texture(20, &halation_view),
+                    texture(21, &diffusion_view),
                 ],
             });
             pass.set_pipeline(pipeline);
@@ -947,6 +980,9 @@ impl Renderer {
     /// texture's own size.
     pub fn set_source(&mut self, texture: gpu::Texture) {
         let full = (texture.width(), texture.height());
+        // No picture pixels to scan here: the film's peak clamp is
+        // skipped (an infinite peak clamps nothing) rather than guessed.
+        self.source_peak = f32::INFINITY;
         self.set_source_sized(texture, full);
     }
 
@@ -1204,6 +1240,16 @@ impl Renderer {
                 | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        // The film diffusion clamps to the picture's peak channel, a
+        // whole-frame read: taken once here, with the upload, and carried
+        // in the draw's uniform, so no frame reads the source again for
+        // it. The halves are what the GPU sees, so their peak is the one
+        // the shader's own pixels cannot pass.
+        self.source_peak = halves.chunks_exact(4).fold(0.0f32, |peak, px| {
+            peak.max(greycard_core::image::admit(px[0].to_f32()))
+                .max(greycard_core::image::admit(px[1].to_f32()))
+                .max(greycard_core::image::admit(px[2].to_f32()))
+        });
         self.queue.write_texture(
             gpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -1338,6 +1384,9 @@ impl Renderer {
             .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("viewport"),
             });
+        // The single pass composites the film too, at the source's every
+        // pixel: the glow is whole-source here.
+        self.sync_film(v, None);
         if let Some(color) = v.peaking {
             // The picture bare, the peaks painted on it, and the
             // overlays over the paint, so neither the clipping paint
@@ -1662,8 +1711,13 @@ impl Renderer {
         let over = |side: u32| {
             (side / PASS_A_OVERSCAN_DIV).clamp(PASS_A_OVERSCAN_MIN, PASS_A_OVERSCAN_MAX)
         };
-        let margin_x = over(right - left);
-        let margin_y = over(bottom - top);
+        // The film's reads reach past the shown rectangle, and a cached
+        // region serves a later view only when it holds them too: the
+        // overscan is never less than that reach, so a repeat view stays in
+        // the cache.
+        let guard = self.film_reach(v);
+        let margin_x = over(right - left).max(guard);
+        let margin_y = over(bottom - top).max(guard);
         let (sx, sy) = (left.saturating_sub(margin_x), top.saturating_sub(margin_y));
         Some(PassARegion {
             needed: (left, top, right - left, bottom - top),
@@ -1707,7 +1761,38 @@ impl Renderer {
             // about it: the reaches add.
             pass_b += (v.pixel * 0.5).ceil() as u32;
         }
-        pass_a + pass_b
+        pass_a + pass_b + self.film_reach(v)
+    }
+
+    /// The source pixels around a shown one that the film stage's glow
+    /// reads, derived from its kernel rather than guessed.
+    ///
+    /// The tent is the box applied twice each way, so its support is `2r`
+    /// half-resolution samples an axis, with `r` the tight or the wide
+    /// radius (`FilmPlan::glow_radius`); the composite adds one sample for
+    /// its bilinear tap. A sample stands for a 2x2 block of source pixels,
+    /// so those samples span `2 * (2r + 1)` source pixels, and the
+    /// half-resolution grid can put a block's edge two pixels past the
+    /// pixel's own.
+    fn film_reach(&self, v: &View) -> u32 {
+        film::film_reach(self.full.0.min(self.full.1), v.film)
+    }
+
+    /// Whether the cached region `cached` holds `shown` and the `guard`
+    /// pixels around it that a stage's reads reach.
+    fn shows(
+        cached: (u32, u32, u32, u32),
+        shown: (u32, u32, u32, u32),
+        guard: u32,
+    ) -> bool {
+        let (cx0, cy0) = (cached.0 as i64, cached.1 as i64);
+        let (cx1, cy1) = (cx0 + cached.2 as i64, cy0 + cached.3 as i64);
+        let (sx0, sy0) = (shown.0 as i64 - guard as i64, shown.1 as i64 - guard as i64);
+        let (sx1, sy1) = (
+            shown.0 as i64 + shown.2 as i64 + guard as i64,
+            shown.1 as i64 + shown.3 as i64 + guard as i64,
+        );
+        sx0 >= cx0 && sy0 >= cy0 && sx1 <= cx1 && sy1 <= cy1
     }
 
     /// Draw pass A when the develop changed, and hand back the
@@ -1722,19 +1807,23 @@ impl Renderer {
         let region = self.pass_a_region(v, width, height);
         let shown = region.map_or((0, 0, w, h), |r| r.needed);
         let shaded = region.map_or((0, 0, w, h), |r| r.shaded);
+        // The halo covers the presentation's reads; the glow's own reach
+        // past them is this guard, so a cached region is served only when
+        // the film a later view reads was drawn exact.
+        let guard = self.film_reach(&look);
         if let (Some((kw, kh, k, made)), Some(tex), Some(cached)) =
             (&self.split_key, &self.split_tex, self.split_region)
             && *kw == w
             && *kh == h
             && *made == self.develop_gen
             && k == &look
-            && shown.0 >= cached.0
-            && shown.1 >= cached.1
-            && shown.0 + shown.2 <= cached.0 + cached.2
-            && shown.1 + shown.3 <= cached.1 + cached.3
+            && Self::shows(cached, shown, guard)
         {
             return Some(tex.clone());
         }
+        // What pass A draws composites the film: bring its glow up for the
+        // region first, unless the planes held already cover it.
+        self.sync_film(&look, region.map(|r| r.shaded));
         let (rx, ry, rw, rh) = shaded;
         // The intermediate is the source's size whatever the view, so the
         // one already held is reused when it is the same size: only the

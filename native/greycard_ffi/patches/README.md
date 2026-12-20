@@ -297,10 +297,35 @@ vendored tree is the copy's current state with these patches already applied.
   `WbShiftRed/Blue` recipe shift is untouched: this is a separate
   control.
 
+- `0034-film-gpu-stage.patch` — S48 Stage 1. The linear-light film effects
+  get their WGSL stage in the two-pass viewport's pass A, in the CPU's order
+  (after the masks read the source, before the detail bands, the white
+  balance and the exposure). `FilmPlan` gains `glow_radius`, the one kernel
+  both finishes derive their tight and wide radii from.
+  `greycard-viewport` gains `film.wgsl` (the seed: the admitted 2x2 mean
+  through the highlight mask; the across tent of each scale; the down tent
+  that mixes 0.6/0.4 and takes the halation's core and tint or the
+  diffusion's roll-off) and `render/film.rs` (the plan from `View::film`,
+  four pooled `Rgba16Float` planes at half of each side, the region on the
+  full frame's half-resolution grid, and a cache keyed on the source size,
+  the plan and the develop generation). `fs_main` composites the two glows
+  and the crossover with `film_pixel`'s own arithmetic, a neutral plan
+  returning the pixel bit for bit. The diffusion's peak is the picture's
+  largest admitted channel, scanned once when the picture is uploaded (the
+  halves are what the GPU sees) and carried in the draw's uniform: it is
+  whole-frame, so no frame reads the source again for it. Pass A's region
+  grows by the kernel's reach (`2*(2r+1)+2` source pixels: the tent's
+  support, the bilinear tap and the half-resolution grid's alignment) and
+  the region cache serves a later view only when it holds that reach too.
+  Memory is 32 bytes a half-resolution sample while the film acts (8 bytes
+  a source pixel: about 481 MB at 60 MP, 14 MB at a 1600 px preview),
+  reported as `GcViewportMemory::film_bytes` and included in
+  `total_bytes`; a neutral plan releases the planes and draws no pass.
+
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028,
-0029, 0030, 0031, 0032 or 0033 loses its marker on an upstream bump. 0003,
+0029, 0030, 0031, 0032, 0033 or 0034 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.

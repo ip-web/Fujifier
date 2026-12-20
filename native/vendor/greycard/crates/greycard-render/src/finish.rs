@@ -156,6 +156,18 @@ impl FilmPlan {
     pub fn spatial(&self) -> bool {
         self.amount > 0.005 || self.diffusion_amount > 0.005
     }
+
+    /// The glow's two integer radii in half-resolution samples for a
+    /// finished frame `short` pixels along its short edge, from one
+    /// slider's `radius` fraction: the tight blur and the wide one. One
+    /// place for the kernel, so the CPU glow and the viewport's derive
+    /// the same window from the same numbers.
+    pub fn glow_radius(short: f32, radius: f32) -> (usize, usize) {
+        let tight = ((0.25 + radius) * short / 400.0)
+            .clamp(1.0, 8.0)
+            .round() as usize;
+        (tight, (tight * 3).min(24))
+    }
 }
 
 /// The tint of a glow at `degrees` around the hue wheel, as a unit
@@ -687,10 +699,7 @@ fn film_glow(image: &WorkingImage, film: &FilmPlan) -> Option<FilmGlow> {
     let gh = (h + 1) / 2;
     let n = gw * gh;
     let short = w.min(h) as f32;
-    let radius = |r: f32| {
-        let tight = ((0.25 + r) * short / 400.0).clamp(1.0, 8.0).round() as usize;
-        (tight, (tight * 3).min(24))
-    };
+    let radius = |r: f32| FilmPlan::glow_radius(short, r);
     let halation = film.amount > 0.005;
     let diffusion = film.diffusion_amount > 0.005;
     let knee = 0.25 * film.threshold + 0.05;
