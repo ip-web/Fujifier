@@ -170,6 +170,121 @@ namespace Fujify.Tests
             Assert.Equal(1.001, Accumulated(pinch, ViewportTouchPadPinch.JitterThreshold), 12);
         }
 
+        // ---- Residual -----------------------------------------------------
+        //
+        // A sub-threshold delta is carried until the running sum reaches the
+        // jitter threshold: many tiny increments must add up to one pinch.
+
+        [Fact]
+        public void Accumulate_SubThresholdDeltas_ShouldComposeIntoOneAppliedScale()
+        {
+            var pinch = Begun();
+
+            // The first delta is carried, not applied.
+            Assert.False(pinch.Accumulate(0.0009, out double first));
+            Assert.Equal(1.0, first, 12);
+            Assert.Equal(1.0, pinch.CumulativeScale, 12);
+
+            // The carried sum crosses the threshold: the whole residual is
+            // applied as one factor, not just the last delta.
+            Assert.Equal(1.0018, Accumulated(pinch, 0.0009), 12);
+        }
+
+        [Fact]
+        public void Accumulate_SubThresholdDeltasOfMixedSigns_ShouldCancel()
+        {
+            var pinch = Begun();
+
+            Assert.False(pinch.Accumulate(0.0009, out _));
+            Assert.False(pinch.Accumulate(-0.0009, out double cumulativeScale));
+
+            Assert.Equal(1.0, cumulativeScale, 12);
+            Assert.Equal(1.0, pinch.CumulativeScale, 12);
+            Assert.True(pinch.IsActive);
+        }
+
+        [Fact]
+        public void Accumulate_ABigDeltaAfterAResidual_ShouldApplyTheWholeSum()
+        {
+            var pinch = Begun();
+            Assert.False(pinch.Accumulate(0.0009, out _));
+
+            // The residual is not rounded away: 0.1 + 0.0009 is the factor.
+            Assert.Equal(1.1009, Accumulated(pinch, 0.1), 12);
+        }
+
+        [Fact]
+        public void End_ShouldDiscardTheResidual()
+        {
+            var pinch = Begun();
+            Assert.False(pinch.Accumulate(0.0009, out _));
+            Assert.True(pinch.End());
+            Assert.True(pinch.Begin(ValidBegin));
+
+            // The new gesture starts clean: 0.0009 alone is below threshold.
+            Assert.False(pinch.Accumulate(0.0009, out _));
+            Assert.Equal(1.0, pinch.CumulativeScale, 12);
+        }
+
+        [Fact]
+        public void Reset_ShouldDiscardTheResidual()
+        {
+            var pinch = Begun();
+            Assert.False(pinch.Accumulate(0.0009, out _));
+            pinch.Reset();
+            Assert.True(pinch.Begin(ValidBegin));
+
+            Assert.False(pinch.Accumulate(0.0009, out _));
+            Assert.Equal(1.0, pinch.CumulativeScale, 12);
+        }
+
+        [Theory]
+        [InlineData(double.NaN)]
+        [InlineData(double.PositiveInfinity)]
+        [InlineData(double.NegativeInfinity)]
+        public void Accumulate_WithANonFiniteDelta_ShouldNotPoisonTheResidual(double delta)
+        {
+            var pinch = Begun();
+            Assert.False(pinch.Accumulate(0.0009, out _));
+
+            Assert.False(pinch.Accumulate(delta, out _));
+
+            // The carried 0.0009 survived: the next delta crosses the
+            // threshold and applies both.
+            Assert.Equal(1.0018, Accumulated(pinch, 0.0009), 12);
+        }
+
+        [Fact]
+        public void Accumulate_WithAFactorAtOrBelowZero_ShouldKeepTheScaleAndTheGesture()
+        {
+            var pinch = Begun();
+            Assert.False(pinch.Accumulate(0.0009, out _));
+
+            Assert.False(pinch.Accumulate(-2.0, out double cumulativeScale));
+
+            // Unlike a non-finite delta, this rejection consumes the carried
+            // residual; the scale and the gesture itself are untouched.
+            Assert.Equal(1.0, cumulativeScale, 12);
+            Assert.Equal(1.0, pinch.CumulativeScale, 12);
+            Assert.True(pinch.IsActive);
+            Assert.False(pinch.HasEnded);
+        }
+
+        [Fact]
+        public void Accumulate_AtTheClampedMaximum_ShouldStayClamped()
+        {
+            var pinch = Begun();
+            Assert.Equal(ViewportTouchPadPinch.MaxCumulativeScale, Accumulated(pinch, 1e9), 12);
+
+            // A residual applies against the clamped scale, and the clamp
+            // still wins.
+            Assert.False(pinch.Accumulate(0.0009, out _));
+            Assert.Equal(
+                ViewportTouchPadPinch.MaxCumulativeScale,
+                Accumulated(pinch, 0.0009),
+                12);
+        }
+
         // ---- Clamping -----------------------------------------------------
 
         [Fact]
@@ -239,6 +354,27 @@ namespace Fujify.Tests
             Assert.Equal(1.0, cumulativeScale, 12);
             Assert.Equal(1.0, pinch.CumulativeScale, 12);
             Assert.False(pinch.IsActive);
+            Assert.False(pinch.HasEnded);
+            Assert.False(pinch.ShouldSuppressWheel);
+        }
+
+        [Fact]
+        public void Accumulate_AfterARefusedBegin_ShouldNotArm()
+        {
+            var pinch = new ViewportTouchPadPinch();
+            Assert.False(pinch.Begin(new TouchPadPinchBeginInput(
+                IsMousePointer: false,
+                TouchPinchActive: false,
+                ToolGestureActive: false,
+                PointerOverViewport: true,
+                ViewportReady: true)));
+
+            // Only a successful Begin (the MagnifyStarted event) arms.
+            Assert.False(pinch.Accumulate(0.5, out _));
+
+            Assert.False(pinch.IsActive);
+            Assert.False(pinch.HasEnded);
+            Assert.False(pinch.ShouldSuppressWheel);
         }
 
         [Fact]
@@ -254,6 +390,13 @@ namespace Fujify.Tests
             Assert.Equal(1.5, pinch.CumulativeScale, 12);
             Assert.False(pinch.IsActive);
             Assert.True(pinch.HasEnded);
+            Assert.False(pinch.ShouldSuppressWheel);
+
+            // A repeated late delta cannot reactivate or unlatch the end.
+            Assert.False(pinch.Accumulate(0.5, out _));
+            Assert.False(pinch.IsActive);
+            Assert.True(pinch.HasEnded);
+            Assert.False(pinch.ShouldSuppressWheel);
         }
 
         // ---- ShouldAbort --------------------------------------------------
