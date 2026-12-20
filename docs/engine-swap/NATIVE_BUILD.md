@@ -206,3 +206,50 @@ the branch is merged, push to it to trigger a run.
 mosaic for a full open, the binned working-space picture for a reduced open,
 and zero for a metadata open. It is what the S11/S13 memory numbers report;
 transient decode/develop peaks are higher and are reported separately.
+
+## iOS native format, CI builds and the viewport memory source
+
+GreyCard reaches the iOS head as a **static archive**, not a dylib:
+`Frameworks/libgreycard_ffi.a` for `ios-arm64` and
+`Frameworks/libgreycard_ffi_sim.a` for `iossimulator-*`, both `Static`
+`NativeReference`s with `ForceLoad` (`Fujify.iOS/Fujify.iOS.csproj`). The
+other iOS natives (`dnglab_ffi`, `raw2raf_ffi`) stay loose dylibs. The
+archive is linked into the app binary and `NativeLibraryResolver` resolves
+`gc_*` from the main program handle (see "iOS static linking" above).
+Metal is already compiled into the engine: `wgpu` is used with its default
+features (`native/vendor/greycard/Cargo.toml`), and `metal` is one of them
+on Apple targets, so the iOS build adds no Cargo feature. The only
+platform-specific native rule left is the FFI's 26 MP integrated-mobile
+source cap (`native/greycard_ffi/src/viewport.rs`), applied to both Android
+and iOS.
+
+CI builds every slice on macOS runners and uploads them as artifacts
+(nothing is committed):
+
+- `greycard-ffi-platforms.yml` `apple`: device `aarch64-apple-ios` ->
+  `ios-arm64`, simulator `aarch64-apple-ios-sim` + `x86_64-apple-ios`
+  lipo'd into `iossim-universal`, plus a `GreyCardFFI.xcframework`.
+- `multiplatform.yml` `greycard-apple`: the same device and simulator
+  archives for the head jobs, verified with the same
+  `scripts/ci/verify-greycard-library.py` symbol/fingerprint check.
+
+`scripts/fetch-greycard-ci-artifacts.ps1` places them as
+`Fujify.iOS/Frameworks/libgreycard_ffi.a` and
+`Fujify.iOS/Frameworks/libgreycard_ffi_sim.a`.
+
+### iOS viewport memory
+
+On iOS, `ViewportMemoryProbe` reads `os_proc_available_memory()` as the
+system-available figure and reports the source `os-proc-available`. It is
+the system's own answer for how much this process may still allocate before
+jetsam kills it (0 in an app extension), the only honest pool figure this
+core can read; when the call fails it keeps the `GC.GetGCMemoryInfo`
+fallback (`system`). The viewport then takes
+`ViewportMemoryBudget.MobileSharedPoolFraction` = 0.5 of that shared pool:
+the same pool holds the engine's base image and L* plane, the RAW decode,
+the preview bitmaps and the OS, while the adapter-side reduction keeps one
+viewport source to ~180 MB for a 60 MP RAW on an 8192-limit adapter. The
+budget is a ceiling for eviction, not an allocation. The P/Invoke's symbol
+and library are UNVERIFIED on device; the iOS simulator self-test in the
+`heads` job (or a device run logging `os-proc-available`) is what proves
+it.
