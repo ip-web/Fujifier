@@ -78,11 +78,11 @@ namespace Fujify.Views
         private int _lastRefWidth;
         private int _lastRefHeight;
         private readonly ViewportGestureOwner _gestureOwner = new();
-        private readonly List<IPointer> _touchContacts = new();
+        private readonly Dictionary<int, IPointer> _pinchContacts = new();
         private ViewportPinchSession? _pinchSession;
         private bool _suppressZoomSync;
         private bool _releasingPinchCaptures;
-        private bool _rearmPanAfterPinch;
+        private int _remainingContactsAfterPinch;
 
         private Fujify.Controls.TouchSliderScrollGuard? _sliderScrollGuard;
         private readonly System.Collections.Generic.List<(Control Control, double Opacity, bool IsHitTestVisible)> _soloHiddenVisuals = new();
@@ -555,6 +555,12 @@ namespace Fujify.Views
                 StopViewDiagnostics();
             }
             _isAltEraseHeld = false;
+            // No contact survives leaving the tree: a stale entry would block
+            // the next gesture.
+            _pinchContacts.Clear();
+            _pinchSession = null;
+            _gestureOwner.Reset();
+            _remainingContactsAfterPinch = 0;
             _boundVm?.SuspendViewportHost("view hidden");
             // V3: the editor is leaving the tree; destroy the viewport
             // device now rather than with the process.
@@ -1446,11 +1452,9 @@ namespace Fujify.Views
                 e.Handled = true;
                 return;
             }
-            if (_pinchSession is { HasEnded: true })
-            {
-                e.Handled = true;
-                return;
-            }
+            // A platform pinch (touchpad) has no PointerPressed to clear the
+            // finished session, so a new Pinch starts a fresh gesture itself.
+            if (_pinchSession is { HasEnded: true }) _pinchSession = null;
             if (_pinchSession == null && !TryBeginPinch())
             {
                 e.Handled = true;
@@ -1529,9 +1533,9 @@ namespace Fujify.Views
             {
                 // Two-finger tap or capture transfer with no armed session:
                 // hand the contacts back without moving the view.
-                _rearmPanAfterPinch = _touchContacts.Count >= 2;
+                _remainingContactsAfterPinch = Math.Max(0, _pinchContacts.Count - 1);
                 ReleasePinchContactCaptures();
-                _touchContacts.Clear();
+                _pinchContacts.Clear();
                 return;
             }
             if (!_pinchSession.TryEnd(out bool needsFinalFlush)) return;
@@ -1544,23 +1548,26 @@ namespace Fujify.Views
 
             // Hand the remaining contact back to the normal input route so it
             // can pan again from where it is (no jump).
-            _rearmPanAfterPinch = _touchContacts.Count >= 2;
+            _remainingContactsAfterPinch = Math.Max(0, _pinchContacts.Count - 1);
             ReleasePinchContactCaptures();
-            _touchContacts.Clear();
+            _pinchContacts.Clear();
         }
 
         /// <summary>Releases the pinch recognizer's hold on the tracked
-        /// contacts. Only ever called after the session ended, and guarded so
-        /// the PinchEnded it raises re-entrantly is ignored.</summary>
+        /// contacts. A pointer captured by an element belongs to a pan or tool,
+        /// not to the recognizer, and is left alone. Only ever called after
+        /// the session ended, and guarded so the PinchEnded it raises
+        /// re-entrantly is ignored.</summary>
         private void ReleasePinchContactCaptures()
         {
             if (_releasingPinchCaptures) return;
             _releasingPinchCaptures = true;
             try
             {
-                for (int i = _touchContacts.Count - 1; i >= 0; i--)
+                foreach (IPointer contact in _pinchContacts.Values)
                 {
-                    _touchContacts[i].Capture(null);
+                    if (contact.Captured != null) continue;
+                    contact.Capture(null);
                 }
             }
             finally
@@ -1589,25 +1596,23 @@ namespace Fujify.Views
             }
         }
 
-        private void TrackTouchPressed(IPointer pointer)
+        private static ViewportContactKind ContactKindOf(IPointer pointer)
         {
-            for (int i = 0; i < _touchContacts.Count; i++)
-            {
-                if (ReferenceEquals(_touchContacts[i], pointer)) return;
-            }
-            _touchContacts.Add(pointer);
+            if (pointer.Type == PointerType.Touch) return ViewportContactKind.Touch;
+            if (pointer.Type == PointerType.Pen) return ViewportContactKind.Pen;
+            if (pointer.Type == PointerType.Mouse) return ViewportContactKind.Mouse;
+            return ViewportContactKind.None;
         }
 
-        private void TrackTouchReleased(IPointer pointer)
+        private void TrackContactPressed(IPointer pointer)
         {
-            for (int i = 0; i < _touchContacts.Count; i++)
-            {
-                if (ReferenceEquals(_touchContacts[i], pointer))
-                {
-                    _touchContacts.RemoveAt(i);
-                    return;
-                }
-            }
+            if (!ViewportPanHandoff.IsPinchContact(ContactKindOf(pointer))) return;
+            _pinchContacts[pointer.Id] = pointer;
+        }
+
+        private void TrackContactReleased(IPointer pointer)
+        {
+            _pinchContacts.Remove(pointer.Id);
         }
 
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -1900,17 +1905,23 @@ namespace Fujify.Views
         private void Viewport_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
-            if (e.Pointer.Type == PointerType.Touch) TrackTouchPressed(e.Pointer);
+            TrackContactPressed(e.Pointer);
             // The finished session stays until a new contact sequence begins;
             // any PinchEnded it still raises in between is a no-op.
             if (_pinchSession is { HasEnded: true }) _pinchSession = null;
             // A pinch owns the contacts: pan, mask, crop and brush handling stay out.
             if (_pinchSession is { IsActive: true }) return;
-            // A second contact never starts a second pan or tool.
-            if (_touchContacts.Count >= 2) return;
+            // A second contact never starts a second pan or tool. Touch and
+            // pen contacts only: a mouse press must not be blocked by stale
+            // touch bookkeeping.
+            if (ViewportPanHandoff.IsPinchContact(ContactKindOf(e.Pointer)) &&
+                _pinchContacts.Count >= 2)
+            {
+                return;
+            }
             // Another pointer owns the gesture.
             if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
-            _rearmPanAfterPinch = false;
+            _remainingContactsAfterPinch = 0;
             if (TryBeginBrushResize(e))
             {
                 _gestureOwner.TryClaim(ViewportGestureKind.Tool, e.Pointer.Id);
@@ -2024,16 +2035,17 @@ namespace Fujify.Views
         {
             if (_viewportHost == null || _boundVm == null) return;
             if (_pinchSession is { IsActive: true }) return;
-            if (_rearmPanAfterPinch)
+            if (_remainingContactsAfterPinch > 0)
             {
-                if (e.Pointer.Type != PointerType.Touch)
-                {
-                    _rearmPanAfterPinch = false;
-                }
-                else if (!_gestureOwner.IsOwned && !_panGesture.IsPointerDown)
-                {
-                    TryRearmPanAfterPinch(e);
-                }
+                ViewportPanHandoffDecision handoff = ViewportPanHandoff.Decide(
+                    new ViewportPanHandoffInput(
+                        _remainingContactsAfterPinch,
+                        ContactKindOf(e.Pointer),
+                        _gestureOwner.IsOwned,
+                        _panGesture.IsPointerDown,
+                        _pinchSession is { IsActive: true }));
+                if (handoff.ClearHandoff) _remainingContactsAfterPinch = 0;
+                if (handoff.StartPan) TryRearmPanAfterPinch(e);
             }
             // Only the owning pointer may move its gesture.
             if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
@@ -2290,7 +2302,6 @@ namespace Fujify.Views
         private void TryRearmPanAfterPinch(PointerEventArgs e)
         {
             if (_viewportHost == null) return;
-            _rearmPanAfterPinch = false;
             Point current = e.GetPosition(_viewportHost);
             if (!_gestureOwner.TryClaim(ViewportGestureKind.Pan, e.Pointer.Id)) return;
             if (!_panGesture.TryBegin(e.Pointer.Id, current, _panX, _panY))
@@ -2306,9 +2317,11 @@ namespace Fujify.Views
         {
             // Contact bookkeeping runs even when another pointer owns the
             // gesture: a second finger lifting must not leave a stale contact.
-            if (e.Pointer.Type == PointerType.Touch) TrackTouchReleased(e.Pointer);
+            TrackContactReleased(e.Pointer);
             if (_gestureOwner.IsOwned && !_gestureOwner.IsOwnedBy(e.Pointer.Id)) return;
-            _rearmPanAfterPinch = false;
+            // A pending post-pinch handoff is not cancelled here: the remaining
+            // contact's next move consumes it (no jump), and a new press or a
+            // non-contact move clears it.
             EndPan(e.Pointer);
         }
 

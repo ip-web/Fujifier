@@ -178,6 +178,10 @@ namespace Fujify.Views
                 // Keep the view model in step with the pinch so SetViewportRoi
                 // sees IsFitZoom == false and the ROI lane keeps running.
                 // Guarded: this property change must not re-apply the matrix.
+                // Known limitation: ZoomLevel clamps to 0.05..6, so a high-DPI
+                // fit zoom above 6 is mirrored clamped; the stage matrix stays
+                // authoritative for this gesture and a later SyncViewportTransform
+                // may step back to the clamped value.
                 _suppressZoomSync = true;
                 try
                 {

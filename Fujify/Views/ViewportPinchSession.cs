@@ -134,4 +134,51 @@ namespace Fujify.Views
             return true;
         }
     }
+
+    /// <summary>The pointer kinds a pinch can be built from: Avalonia's
+    /// PinchGestureRecognizer accepts touch and pen contacts.</summary>
+    internal enum ViewportContactKind
+    {
+        None,
+        Touch,
+        Pen,
+        Mouse
+    }
+
+    /// <summary>What the next pointer move carries once a pinch handed its
+    /// remaining contact back.</summary>
+    internal readonly record struct ViewportPanHandoffInput(
+        int RemainingContacts,
+        ViewportContactKind PointerKind,
+        bool GestureOwned,
+        bool PanActive,
+        bool PinchActive);
+
+    internal readonly record struct ViewportPanHandoffDecision(
+        bool StartPan,
+        bool ClearHandoff);
+
+    /// <summary>
+    /// Stage 2: the pure decision behind resuming a one-finger pan after a
+    /// pinch. The remaining contact's capture was handed back, so its next
+    /// move starts a pan at the current point and the current pan: the view
+    /// never jumps back to the pre-pinch transform.
+    /// </summary>
+    internal static class ViewportPanHandoff
+    {
+        public static bool IsPinchContact(ViewportContactKind kind) =>
+            kind is ViewportContactKind.Touch or ViewportContactKind.Pen;
+
+        public static ViewportPanHandoffDecision Decide(in ViewportPanHandoffInput input)
+        {
+            if (input.RemainingContacts <= 0) return default;
+            // A pinch still owns the contacts: wait for its end.
+            if (input.PinchActive) return new(StartPan: false, ClearHandoff: false);
+            // Another gesture took over, or pan already resumed.
+            if (input.GestureOwned || input.PanActive) return new(StartPan: false, ClearHandoff: true);
+            // Only a pinch-eligible contact can continue the pan.
+            if (!IsPinchContact(input.PointerKind)) return new(StartPan: false, ClearHandoff: true);
+            return new(StartPan: true, ClearHandoff: true);
+        }
+    }
 }
