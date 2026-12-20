@@ -715,7 +715,7 @@ namespace Fujify.Localization
                 ["BackdropBlurDesc"] = "Blur the content behind floating glass panels. Never applied over the photo viewport.",
                 ["EditorCompactViewDesc"] = "Reduce spacing, slider heights, and padding in the photo editor sidebar (Lightroom style) to fit more tools on screen with less scrolling.",
                 ["EditorViewportRendering"] = "Viewport rendering",
-                ["EditorViewportRenderingDesc"] = "Choose how the editor draws fitted and zoomed previews: CPU is safest, Auto uses the GPU when supported and is the default on Windows x64, GPU forces it. Choose CPU here or set FUJIFY_VIEWPORT_HOST=cpu to force the CPU preview.",
+                ["EditorViewportRenderingDesc"] = "Choose how the editor draws fitted and zoomed previews: CPU is safest, Auto uses the GPU when the device supports it, GPU forces it. Choose CPU here or set FUJIFY_VIEWPORT_HOST=cpu to force the CPU preview.",
                 ["EditorViewportRenderingAuto"] = "Auto",
                 ["EditorViewportRenderingAutoDefault"] = "Auto (default)",
                 ["EditorViewportRenderingGpu"] = "GPU",
@@ -1433,7 +1433,7 @@ namespace Fujify.Localization
             fr["EditorToolRedEye"] = "Yeux rouges";
             fr["CamQualityPerformance"] = "Performance";
             fr["EditorViewportRendering"] = "Rendu de la visionneuse";
-            fr["EditorViewportRenderingDesc"] = "Choisissez comment l’éditeur dessine les aperçus ajustés et zoomés : CPU est le plus sûr, Auto utilise le GPU si possible et est la valeur par défaut sous Windows x64, GPU le force. Choisissez CPU ici ou définissez FUJIFY_VIEWPORT_HOST=cpu pour forcer l’aperçu CPU.";
+            fr["EditorViewportRenderingDesc"] = "Choisissez comment l’éditeur dessine les aperçus ajustés et zoomés : CPU est le plus sûr, Auto utilise le GPU lorsque l’appareil le prend en charge, GPU le force. Choisissez CPU ici ou définissez FUJIFY_VIEWPORT_HOST=cpu pour forcer l’aperçu CPU.";
             fr["EditorViewportRenderingAuto"] = "Auto";
             fr["EditorViewportRenderingAutoDefault"] = "Auto (par défaut)";
             fr["EditorViewportRenderingGpu"] = "GPU";
@@ -2178,7 +2178,7 @@ namespace Fujify.Localization
             es["EditorToolHeal"] = "Retocar";
             es["EditorToolRedEye"] = "Ojos rojos";
             es["EditorViewportRendering"] = "Renderizado del visor";
-            es["EditorViewportRenderingDesc"] = "Elige cómo dibuja el editor las vistas ajustadas y ampliadas: CPU es lo más seguro, Auto usa la GPU si es compatible y es el valor predeterminado en Windows x64, GPU la fuerza. Elige CPU aquí o define FUJIFY_VIEWPORT_HOST=cpu para forzar la vista previa CPU.";
+            es["EditorViewportRenderingDesc"] = "Elige cómo dibuja el editor las vistas ajustadas y ampliadas: CPU es lo más seguro, Auto usa la GPU cuando el dispositivo la admite, GPU la fuerza. Elige CPU aquí o define FUJIFY_VIEWPORT_HOST=cpu para forzar la vista previa CPU.";
             es["EditorViewportRenderingAuto"] = "Auto";
             es["EditorViewportRenderingAutoDefault"] = "Auto (predeterminado)";
             es["EditorViewportRenderingGpu"] = "GPU";
@@ -2923,7 +2923,7 @@ namespace Fujify.Localization
             de["EditorToolRedEye"] = "Rote Augen";
             de["CamQualityPerformance"] = "Leistung";
             de["EditorViewportRendering"] = "Viewport-Darstellung";
-            de["EditorViewportRenderingDesc"] = "Legt fest, wie der Editor die angepasste und gezoomte Vorschau zeichnet: CPU ist am sichersten, Auto nutzt die GPU, wenn unterstützt, und ist unter Windows x64 die Standardeinstellung, GPU erzwingt sie. Wähle hier CPU oder setze FUJIFY_VIEWPORT_HOST=cpu, um die CPU-Vorschau zu erzwingen.";
+            de["EditorViewportRenderingDesc"] = "Legt fest, wie der Editor die angepasste und gezoomte Vorschau zeichnet: CPU ist am sichersten, Auto nutzt die GPU, wenn das Gerät sie unterstützt, GPU erzwingt sie. Wähle hier CPU oder setze FUJIFY_VIEWPORT_HOST=cpu, um die CPU-Vorschau zu erzwingen.";
             de["EditorViewportRenderingAuto"] = "Automatisch";
             de["EditorViewportRenderingAutoDefault"] = "Automatisch (Standard)";
             de["EditorViewportRenderingGpu"] = "GPU";
