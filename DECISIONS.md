@@ -149,3 +149,65 @@ uncommitted JDK 21 / Android 37 edits in the primary worktree. They were
 never discarded: every merge was done with them in place (none of the merged
 paths overlap) and their SHA-256 was verified unchanged before and after
 each merge.
+
+## D14 - Stage 4 dedupe: retire the overlapping sliders, keep every field applied
+
+The linear-light film block, the S41 optical finish and the Fujifilm R/B
+fine shift all reach the picture through different maths (D2, D3;
+`artifacts/recon/controls.md` section 6): a scene-referred screen of a
+shaped glow, a display-referred additive glow, and a global K/tint target.
+Saved edits and presets are the PascalCase JSON of `RawEditParameters` in
+`editor-catalog.json`/`settings.json`; unknown members are ignored on read
+and lost on the next save, so dropping a property would silently flatten an
+old look. The native edit JSON is a different shape, and the CPU finish
+still reads its optical root fields and the WB-shift-derived
+`white_balance` target.
+
+**Decision:** retire the controls in the inspector only.
+
+- `PhotoEditorView.axaml`: the S41 Highlight Diffusion and Halation rows,
+  and the `WbShiftRed`/`WbShiftBlue` rows of the film-recipe WB block, are
+  removed. Bleach Bypass and Fade stay visible, so the Film Effects block is
+  the only visible halation, diffusion and red/blue set. The camera HUD
+  (`PhotoCameraView.axaml`) is untouched.
+- Kept: the six fields in `RawEditParameters` (serialized as before), their
+  view-model properties, the `GreyCardEditMapper` mapping (S41 root fields;
+  WB shift folded into `white_balance`), the native fields, and their
+  application at render time. No JSON field was renamed or removed, no group
+  was added to a `ClearUnsupported` path, and the native edit JSON shape is
+  unchanged.
+- Why not convert: the operators differ, so mapping an old value onto the new
+  block would change the look - the opposite of the backward-compatibility
+  requirement, and it would move the byte-identity hashes.
+
+Presets: the three `FilmStockPresets` use only the film block;
+`presets/lightroom/*.xmp` reference no such control (only the "ETERNA BLEACH
+BYPASS" profile name); user recipes in settings carry a full
+`RawEditParameters`, so legacy values stay valid and render as before.
+Nothing was regenerated.
+
+Localization: no string was removed. The hidden controls' keys stay in all
+12 dictionaries and in `translation-review.json`, so the manifest tests are
+untouched. `EditorWbShiftRed/Blue` are still used by the camera HUD;
+`EditorHalation`/`EditorHighlightDiffusion` are kept for the hidden
+controls.
+
+Reset/clear audit:
+
+- `ResetFilmEffectsCommand` (the only reset in the new block) resets `Film`
+  only; it never zeroes the hidden S41 or WB-shift values.
+- `ClearUnsupported` (`GreyCardRenderEngine` preview and export) resets only
+  groups the engine reports unsupported. GreyCard reports `WbFineShift`,
+  `OpticalEffects` and `FilmEffects` as supported, so none is cleared; the
+  retired groups were deliberately not added to any unsupported path.
+- Reset WB (`ExecuteResetWb`, the WB block's own reset) still clears
+  `WbShiftRed/Blue`. Deliberate: the shift belongs to the WB family that
+  button resets, the action is undoable, and with the sliders hidden it is
+  the only way to clear it short of "Reset all".
+- "Reset all adjustments" (and reset selected edits) clears every field via
+  `RawEditParameters.ResetAdjustments`, hidden ones included - that is what
+  "all" means. Compare-original (`GreyCardRenderEngine.NeutralOf`) zeroes
+  them for the before frame by design.
+- `CopySettingsMask` copies, never zeroes: the WB shift rides the White
+  Balance group, the film block rides Film Effects, and the four S41 fields
+  have no group and are neither copied nor cleared (unchanged).
