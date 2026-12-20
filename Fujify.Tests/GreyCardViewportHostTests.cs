@@ -452,6 +452,51 @@ namespace Fujify.Tests
             finally { cpuHost.Dispose(); }
         }
 
+        /// <summary>
+        /// macOS resolves a never-chosen preference to Auto. The Auto adapter
+        /// guards still apply there (a software adapter is a CPU fallback
+        /// with its reason), and a Metal-backed adapter renders with the
+        /// Metal backend in the status.
+        /// </summary>
+        [Fact]
+        public async Task TheMacOsAutoDefaultStillGuardsTheAdapterTypeAndNamesMetal()
+        {
+            ViewportRenderingPreference macDefault = ViewportPlatformDefaults.DefaultPreference(
+                ViewportPlatformOs.MacOS, Architecture.Arm64);
+            Assert.Equal(ViewportRenderingPreference.Auto, macDefault);
+
+            var (softwareHost, softwareApi, _) = Create(preference: macDefault);
+            softwareApi.Adapter = softwareApi.Adapter! with
+            {
+                Type = GreyCardNative.GreyCardViewportAdapterType.Cpu
+            };
+            try
+            {
+                ViewportHostResult software = await WarmRenderAsync(
+                    softwareHost, Request(), CancellationToken.None);
+                Assert.Null(software.Frame);
+                Assert.Contains("software adapter", software.FallbackReason);
+                Assert.Equal("CPU: software adapter", software.Status);
+                Assert.Equal(0, softwareApi.CreateCalls);
+            }
+            finally { softwareHost.Dispose(); }
+
+            var (metalHost, metalApi, _) = Create(preference: macDefault);
+            metalApi.Adapter = metalApi.Adapter! with
+            {
+                Backend = GreyCardNative.GreyCardViewportBackend.Metal
+            };
+            try
+            {
+                ViewportHostResult metal = await WarmRenderAsync(
+                    metalHost, Request(), CancellationToken.None);
+                Assert.NotNull(metal.Frame);
+                Assert.Null(metal.FallbackReason);
+                Assert.Equal("GPU: Fake GPU · Metal · single-pass", metal.Status);
+            }
+            finally { metalHost.Dispose(); }
+        }
+
         [Fact]
         public async Task ACpuPlanFallsBackAndNeverCreatesAViewport()
         {
@@ -1214,9 +1259,13 @@ namespace Fujify.Tests
                 ViewportPlatformDefaults.DefaultPreference(
                     ViewportPlatformOs.Windows, Architecture.X86));
             Assert.Equal(
-                ViewportRenderingPreference.Cpu,
+                ViewportRenderingPreference.Auto,
                 ViewportPlatformDefaults.DefaultPreference(
                     ViewportPlatformOs.MacOS, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.MacOS, Architecture.X64));
             Assert.Equal(
                 ViewportRenderingPreference.Cpu,
                 ViewportPlatformDefaults.DefaultPreference(
@@ -1257,6 +1306,11 @@ namespace Fujify.Tests
                 ViewportPlatformDefaults.Resolve(
                     ViewportRenderingPreference.Gpu,
                     ViewportPlatformOs.Windows, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.Resolve(
+                    ViewportRenderingPreference.Cpu,
+                    ViewportPlatformOs.MacOS, Architecture.Arm64));
 
             string? saved = Environment.GetEnvironmentVariable(
                 ViewportHostOptions.EnvironmentVariable);
@@ -1301,6 +1355,54 @@ namespace Fujify.Tests
                 Assert.True(legacyOptions.Enabled);
                 Assert.Equal(ViewportRenderingPreference.Auto, legacyOptions.Preference);
                 Assert.True(legacyOptions.ForceTwoPass);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    ViewportHostOptions.EnvironmentVariable, saved);
+            }
+        }
+
+        /// <summary>
+        /// macOS now resolves a never-chosen preference to Auto, so pin that
+        /// an explicit CPU setting and the environment variable still turn
+        /// the host off there, and an unknown environment value is ignored
+        /// instead of enabling it.
+        /// </summary>
+        [Fact]
+        public void TheMacOsAutoDefaultYieldsToAnExplicitCpuSettingAndTheEnvironmentVariable()
+        {
+            string? saved = Environment.GetEnvironmentVariable(
+                ViewportHostOptions.EnvironmentVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
+                ViewportHostOptions macDefault = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.MacOS, Architecture.Arm64);
+                Assert.True(macDefault.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, macDefault.Preference);
+
+                ViewportHostOptions explicitCpu = ViewportHostOptions.Resolve(
+                    new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu },
+                    ViewportPlatformOs.MacOS, Architecture.Arm64);
+                Assert.False(explicitCpu.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Cpu, explicitCpu.Preference);
+                Assert.False(explicitCpu.FromEnvironment);
+
+                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, "cpu");
+                ViewportHostOptions fromEnvironment = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.MacOS, Architecture.X64);
+                Assert.False(fromEnvironment.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Cpu, fromEnvironment.Preference);
+                Assert.True(fromEnvironment.FromEnvironment);
+
+                Environment.SetEnvironmentVariable(
+                    ViewportHostOptions.EnvironmentVariable, "not-a-value");
+                ViewportHostOptions invalid = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.MacOS, Architecture.X64);
+                Assert.True(invalid.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, invalid.Preference);
+                Assert.False(invalid.FromEnvironment);
             }
             finally
             {
