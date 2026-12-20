@@ -230,7 +230,8 @@ CI builds every slice on macOS runners and uploads them as artifacts
   `ios-arm64`, simulator `aarch64-apple-ios-sim` + `x86_64-apple-ios`
   lipo'd into `iossim-universal`, plus a `GreyCardFFI.xcframework`.
 - `multiplatform.yml` `greycard-apple`: the same device and simulator
-  archives for the head jobs, verified with the same
+  archives (the device one feeds the IPA job; the simulator one is uploaded
+  for the simulator head), verified with the same
   `scripts/ci/verify-greycard-library.py` symbol/fingerprint check.
 
 `scripts/fetch-greycard-ci-artifacts.ps1` places them as
