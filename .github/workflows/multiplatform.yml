@@ -164,7 +164,7 @@ jobs:
           retention-days: 7
 
   greycard-apple:
-    name: GreyCard native (macOS arm64/x64 + iOS device)
+    name: GreyCard native (macOS arm64/x64 + iOS device/simulator)
     runs-on: macos-26
     timeout-minutes: 75
     env:
@@ -177,7 +177,8 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
           rustup target add --toolchain "$RUSTUP_TOOLCHAIN" \
-            aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
+            aarch64-apple-darwin x86_64-apple-darwin \
+            aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
       - name: Cache cargo and greycard_ffi target
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -203,11 +204,29 @@ jobs:
           python3 scripts/ci/build-greycard-target.py \
             --target aarch64-apple-ios --rid ios-arm64 --family apple --stage stage
 
+      # The simulator is the only place the iOS head can run on CI, and it
+      # needs its own archive: Fujify.iOS.csproj links
+      # Frameworks/libgreycard_ffi_sim.a for iossimulator-* RIDs. Both
+      # slices are lipo'd into one universal archive as in
+      # greycard-ffi-platforms.yml.
+      - name: Build iOS simulator libraries (arm64, x64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-apple-ios-sim --rid iossim-arm64 --family apple --stage stage
+          python3 scripts/ci/build-greycard-target.py \
+            --target x86_64-apple-ios --rid iossim-x64 --family apple --stage stage
+          mkdir -p stage/iossim-universal
+          lipo -create stage/iossim-arm64/libgreycard_ffi.a stage/iossim-x64/libgreycard_ffi.a \
+            -output stage/iossim-universal/libgreycard_ffi.a
+          lipo -create stage/iossim-arm64/libgreycard_ffi.dylib stage/iossim-x64/libgreycard_ffi.dylib \
+            -output stage/iossim-universal/libgreycard_ffi.dylib
+
       - name: Verify symbols, fingerprints and host load
         run: |
           python3 scripts/ci/verify-greycard-library.py --load stage/osx-arm64/libgreycard_ffi.dylib
           python3 scripts/ci/verify-greycard-library.py stage/osx-x64/libgreycard_ffi.dylib
           python3 scripts/ci/verify-greycard-library.py stage/ios-arm64/libgreycard_ffi.a
+          python3 scripts/ci/verify-greycard-library.py stage/iossim-universal/libgreycard_ffi.a
 
       - name: Upload macOS arm64 artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -228,6 +247,13 @@ jobs:
         with:
           name: greycard-ffi-ios-arm64
           path: stage/ios-arm64/
+          retention-days: 7
+
+      - name: Upload iOS simulator artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-iossim-universal
+          path: stage/iossim-universal/
           retention-days: 7
 
   # Android GreyCard native library for the APK. Tags and manual dispatches

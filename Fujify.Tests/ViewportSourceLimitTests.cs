@@ -113,6 +113,21 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ASixtyMegapixelSource_ShouldReduceByTwoOnAn8192Adapter()
+        {
+            // The 60 MP source (9504x6336, the Sony ILCE-7RM4 class) on the
+            // wgpu-default 8192 texture side: the smallest whole factor is 2,
+            // so the upload is exactly half and stays a box average.
+            Assert.Equal(2, ViewportSourceLimit.ReductionFactor(9504, 6336, 8192));
+            Assert.Equal(
+                (4752, 3168), ViewportSourceLimit.ReducedSize(9504, 6336, 8192));
+            // One pixel under the side needs no reduction (and no copy).
+            Assert.Equal(1, ViewportSourceLimit.ReductionFactor(8191, 6336, 8192));
+            Assert.Equal(
+                (8191, 6336), ViewportSourceLimit.ReducedSize(8191, 6336, 8192));
+        }
+
+        [Fact]
         public void ReduceToTextureSide_ShouldReturnNullWhenTheSourceAlreadyFits()
         {
             // Null means "keep your array": the caller's source is not copied.
