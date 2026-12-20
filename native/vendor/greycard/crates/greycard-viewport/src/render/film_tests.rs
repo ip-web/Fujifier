@@ -1,12 +1,15 @@
 // The film stage's tests: a neutral plan is the frame bit for bit and
 // draws nothing, a region-limited glow is the full-source one with a
-// highlight at the region's edge, and a pan keeps the glow while a film
-// or develop change draws it again.
+// highlight at the region's edge, a pan keeps the glow while a film or
+// develop change draws it again, and every effect is held against the
+// CPU finish (`film_glow`/`film_pixel`/`wb_crossover` in `finish.rs`) to
+// the 8-bit parity tolerance.
 
 use super::*;
 use greycard_core::image::WorkingImage;
 use greycard_edit::Edit;
-use greycard_render::finish::{Baseline, FilmPlan, Source};
+use greycard_render::finish::{finish_with, Baked, Baseline, FilmPlan, Source};
+use greycard_render::fujifilm::working_to_srgb_rows;
 
 /// A scene with a bright highlight where `spot` says, so a glow near a
 /// region's edge has something to spread from, and a smooth gradient
@@ -94,6 +97,179 @@ fn worst(a: &[[u8; 3]], b: &[[u8; 3]]) -> (i32, f64) {
         }
     }
     (max, sum as f64 / (a.len().max(1) * 3) as f64)
+}
+
+// ---- The CPU finish as the oracle -------------------------------------
+
+/// The parity tolerance: at most this many code values on the worst
+/// sample, and this mean over the frame. Never loosened; a case over it
+/// is reported with its numbers and fails.
+const PARITY_MAX: i32 = 2;
+const PARITY_MEAN: f64 = 0.5;
+
+fn code(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// The CPU finish on `image` with `edit`: the reference the GPU frame is
+/// held to. It runs the same stage order the viewport draws, and the film
+/// in it is `film_glow` + `film_pixel` (`finish.rs:691-875`).
+fn cpu_frame(image: &WorkingImage, edit: &Edit) -> Vec<[u8; 3]> {
+    let baked = Baked::global(edit, Source::Scene(Baseline::of_stops(0.0)));
+    let to_out = working_to_srgb_rows();
+    finish_with(
+        image,
+        None,
+        &baked,
+        &[],
+        |x, y| (x as f32, y as f32),
+        |_, _| (0.0, None),
+        None,
+        None,
+        None,
+        &to_out,
+        |v| v.clamp(0.0, 1.0),
+    )
+    .chunks_exact(3)
+    .map(|p| [code(p[0]), code(p[1]), code(p[2])])
+    .collect()
+}
+
+/// The GPU frame: the viewport's single pass, which composites the film
+/// in the CPU's order.
+fn gpu_frame(renderer: &mut Renderer, image: &WorkingImage, edit: &Edit) -> Vec<[u8; 3]> {
+    let (target, _) = renderer.render(
+        image.width as u32,
+        image.height as u32,
+        &view_of(image, edit),
+    );
+    read(renderer, &target)
+}
+
+fn made(w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 3]) -> WorkingImage {
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(&f(x, y));
+        }
+    }
+    WorkingImage::from_data(w, h, data).expect("frame size")
+}
+
+/// The pictures each effect is measured on: black (nothing to glow), a
+/// single bright HDR point (a halo with no structure), a step edge (the
+/// blur across a discontinuity), full white (the screen's additive
+/// branch), a flat grey (the diffusion's peak clamp: every screen result
+/// is over the picture's peak), and a smooth scene with one highlight.
+fn corpus(w: usize, h: usize) -> Vec<(&'static str, WorkingImage)> {
+    vec![
+        ("black", made(w, h, |_, _| [0.0; 3])),
+        (
+            "bright point",
+            made(w, h, |x, y| {
+                if (x, y) == (w / 2 + 1, h / 3) {
+                    [3.0, 2.0, 1.0]
+                } else {
+                    [0.0; 3]
+                }
+            }),
+        ),
+        (
+            "step edge",
+            made(w, h, |x, _| {
+                if x < w / 2 {
+                    [0.01, 0.012, 0.02]
+                } else {
+                    [0.5, 0.42, 0.30]
+                }
+            }),
+        ),
+        ("full white", made(w, h, |_, _| [1.0; 3])),
+        ("flat grey", made(w, h, |_, _| [0.5; 3])),
+        ("scene", scene(w, h, Some((w * 3 / 5, h * 2 / 5)))),
+    ]
+}
+
+/// Every field of the film section away from neutral, so each effect's
+/// shaping (mask knee, core, tint, roll-off, mid lift) is exercised.
+fn film_effects() -> greycard_edit::FilmEffects {
+    greycard_edit::FilmEffects {
+        halation_amount: 0.7,
+        halation_threshold: 0.25,
+        halation_radius: 0.5,
+        halation_core: 0.35,
+        diffusion_amount: 0.6,
+        diffusion_threshold: 0.3,
+        diffusion_radius: 0.5,
+        diffusion_rolloff: 0.4,
+        diffusion_mid_lift: 0.3,
+        ..Default::default()
+    }
+}
+
+fn edit_with(film: greycard_edit::FilmEffects) -> Edit {
+    Edit {
+        film,
+        ..Edit::default()
+    }
+}
+
+/// Each effect alone, both, the diffusion on the halation's mask, and the
+/// pointwise crossover alone.
+fn effects() -> Vec<(&'static str, Edit)> {
+    let f = film_effects();
+    vec![
+        (
+            "halation",
+            edit_with(greycard_edit::FilmEffects {
+                diffusion_amount: 0.0,
+                ..f
+            }),
+        ),
+        (
+            "diffusion",
+            edit_with(greycard_edit::FilmEffects {
+                halation_amount: 0.0,
+                ..f
+            }),
+        ),
+        ("halation+diffusion", edit_with(f)),
+        (
+            "reuse halation",
+            edit_with(greycard_edit::FilmEffects {
+                diffusion_reuse_halation: true,
+                ..f
+            }),
+        ),
+        (
+            "wb crossover",
+            edit_with(greycard_edit::FilmEffects {
+                wb_amount: 0.8,
+                wb_shadow: 0.6,
+                wb_highlight: -0.6,
+                ..Default::default()
+            }),
+        ),
+        (
+            // Every shaping field moved, every amount zero: the native plan
+            // is neutral, so this must be the neutral frame exactly.
+            "neutral shaped",
+            edit_with(greycard_edit::FilmEffects {
+                halation_threshold: 0.9,
+                halation_radius: 0.9,
+                halation_core: 0.9,
+                halation_tint: 300.0,
+                diffusion_threshold: 0.1,
+                diffusion_radius: 0.2,
+                diffusion_rolloff: 0.8,
+                diffusion_mid_lift: 0.5,
+                diffusion_reuse_halation: true,
+                wb_shadow: 0.5,
+                wb_highlight: -0.5,
+                ..Default::default()
+            }),
+        ),
+    ]
 }
 
 /// A plan with every amount off is neutral whatever its shaping fields
@@ -304,4 +480,340 @@ fn a_pan_keeps_the_film_glow_and_a_film_change_draws_it() {
     draw(&mut split, &base);
     assert_eq!(split.film_draws(), 5);
     assert_eq!(split.film.allocations(), 2, "the planes were made again");
+}
+
+/// Every effect on every case picture against the CPU finish, in 8-bit code
+/// values: the worst sample within [`PARITY_MAX`] and the mean within
+/// [`PARITY_MEAN`]. A black frame is unchanged by all of them (the mask is
+/// zero and the crossover leaves black), and a shaped-but-zero plan by
+/// definition; for every other case the two paths must agree on whether the
+/// effect moved the frame at all, so no case can pass on an effect that did
+/// nothing.
+#[test]
+fn the_gpu_film_is_the_cpu_finish_per_effect_and_case() {
+    let Some((device, queue)) = crate::testing::device("the film's CPU parity check") else {
+        return;
+    };
+    let (w, h) = (129usize, 97usize);
+    let mut failures = Vec::new();
+    for (case, image) in corpus(w, h) {
+        let image = half_rounded(&image);
+        let mut renderer = Renderer::new(&device, &queue);
+        renderer.upload(&Halves::from_image(&image, None));
+        let neutral_gpu = gpu_frame(&mut renderer, &image, &Edit::default());
+        let neutral_cpu = cpu_frame(&image, &Edit::default());
+        for (effect, edit) in effects() {
+            let gpu = gpu_frame(&mut renderer, &image, &edit);
+            let cpu = cpu_frame(&image, &edit);
+            let (max, mean) = worst(&gpu, &cpu);
+            eprintln!("{case:12} {effect:18} max {max:2} codes, mean {mean:.4}");
+            if max > PARITY_MAX || mean > PARITY_MEAN {
+                failures.push(format!(
+                    "{case}/{effect}: max {max} codes, mean {mean:.4}"
+                ));
+            }
+            let moved_gpu = gpu != neutral_gpu;
+            let moved_cpu = cpu != neutral_cpu;
+            if case == "black" || effect == "neutral shaped" {
+                assert!(!moved_gpu, "{case}/{effect}: the GPU film moved the frame");
+                assert!(!moved_cpu, "{case}/{effect}: the CPU film moved the frame");
+            } else {
+                // The two paths must agree on whether the effect is visible
+                // at all: a case where one moved and the other did not is a
+                // discrepancy even inside the code tolerance.
+                assert_eq!(
+                    moved_gpu, moved_cpu,
+                    "{case}/{effect}: GPU moved {moved_gpu}, CPU moved {moved_cpu}"
+                );
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "over the parity tolerance:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Rec.2020 luma, the working space's, as `finish.rs` reads it (`LUMA`,
+/// `finish.rs:1615`).
+const LUMA: [f32; 3] = [0.2627, 0.6780, 0.0593];
+
+fn luma(c: [f32; 3]) -> f32 {
+    LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2]
+}
+
+fn total_delta(a: &[[u8; 3]], b: &[[u8; 3]]) -> i64 {
+    a.iter()
+        .zip(b)
+        .map(|(p, q)| {
+            (0..3)
+                .map(|k| (p[k] as i32 - q[k] as i32).abs() as i64)
+                .sum::<i64>()
+        })
+        .sum()
+}
+
+fn wb_edit() -> Edit {
+    edit_with(greycard_edit::FilmEffects {
+        wb_amount: 1.0,
+        wb_shadow: 1.0,
+        wb_highlight: -1.0,
+        ..Default::default()
+    })
+}
+
+/// The crossover is a gain normalized to the pixel's own luminance, so the
+/// reference preserves it exactly for a color of positive luminance
+/// (`wb_crossover`, `finish.rs:808-838`); the GPU frame of each color is
+/// then the CPU finish's, so the shader's crossover is the reference's.
+#[test]
+fn the_crossover_preserves_luminance() {
+    let Some((device, queue)) = crate::testing::device("the crossover's GPU check") else {
+        return;
+    };
+    let film = FilmPlan {
+        wb_amount: 1.0,
+        wb_shadow: 1.0,
+        wb_highlight: -1.0,
+        ..FilmPlan::NEUTRAL
+    };
+    let colors = [
+        [0.02f32, 0.015, 0.01],
+        [0.05, 0.06, 0.09],
+        [0.18, 0.18, 0.18],
+        [0.4, 0.25, 0.1],
+        [0.1, 0.3, 0.5],
+        [0.8, 0.7, 0.6],
+        [1.2, 0.9, 0.5],
+    ];
+    let edit = wb_edit();
+    let mut renderer = Renderer::new(&device, &queue);
+    for color in colors {
+        let out = greycard_render::finish::wb_crossover(color, &film);
+        let (y0, y1) = (luma(color), luma(out));
+        assert!(
+            (y0 - y1).abs() < 1e-5,
+            "{color:?} -> {out:?}: luminance {y0} -> {y1}"
+        );
+        let image = half_rounded(&made(48, 32, |_, _| color));
+        renderer.upload(&Halves::from_image(&image, None));
+        let gpu = gpu_frame(&mut renderer, &image, &edit);
+        let cpu = cpu_frame(&image, &edit);
+        let (max, mean) = worst(&gpu, &cpu);
+        eprintln!("crossover {color:?}: max {max} codes, mean {mean:.4}");
+        assert!(
+            max <= PARITY_MAX && mean <= PARITY_MEAN,
+            "{color:?}: max {max} codes, mean {mean:.4}"
+        );
+    }
+}
+
+/// A stronger amount glows more (the summed change from neutral strictly
+/// grows), and the halo falls off away from its source: the mean change of
+/// each ring around a bright point does not rise with the distance.
+#[test]
+fn the_halo_grows_with_its_amount_and_falls_off_from_its_source() {
+    let Some((device, queue)) = crate::testing::device("the halo's GPU check") else {
+        return;
+    };
+    let (w, h) = (129usize, 97usize);
+    let (px, py) = (w / 2 + 1, h / 3);
+    let image = half_rounded(&made(w, h, |x, y| {
+        if (x, y) == (px, py) {
+            [3.0, 2.0, 1.0]
+        } else {
+            [0.0; 3]
+        }
+    }));
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(&image, None));
+    let neutral = gpu_frame(&mut renderer, &image, &Edit::default());
+    let mut previous = 0i64;
+    let mut strongest = neutral.clone();
+    for amount in [0.25f32, 0.5, 1.0] {
+        let edit = edit_with(greycard_edit::FilmEffects {
+            halation_amount: amount,
+            ..film_effects()
+        });
+        let gpu = gpu_frame(&mut renderer, &image, &edit);
+        let total = total_delta(&gpu, &neutral);
+        eprintln!("halation {amount}: {total} code values of change");
+        assert!(total > previous, "amount {amount}: {total} <= {previous}");
+        previous = total;
+        strongest = gpu;
+    }
+    // The rings around the point, one pixel of radius a band.
+    let bands = 10usize;
+    let mut sum = [0f64; 10];
+    let mut count = [0usize; 10];
+    for y in 0..h {
+        for x in 0..w {
+            let d = (((x as i32 - px as i32).pow(2) + (y as i32 - py as i32).pow(2)) as f64).sqrt();
+            let band = (d.round() as usize).min(bands - 1);
+            let a = strongest[y * w + x];
+            let b = neutral[y * w + x];
+            sum[band] += (0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).max().unwrap() as f64;
+            count[band] += 1;
+        }
+    }
+    let mean: Vec<f64> = (0..bands)
+        .map(|i| sum[i] / count[i].max(1) as f64)
+        .collect();
+    eprintln!("halo rings 0..{bands}: {mean:?}");
+    // The rings nearest the point are at the encoded white and plateau
+    // (a sample is a 2x2 block, then bilinear): the falloff is asserted
+    // past them.
+    for i in 3..bands - 1 {
+        assert!(
+            mean[i] + 0.05 >= mean[i + 1],
+            "the halo rose from ring {i} to {}: {:?}",
+            i + 1,
+            mean
+        );
+    }
+    assert!(mean[3] > mean[6] && mean[6] > 0.0, "no falloff: {mean:?}");
+}
+
+/// The diffusion's reuse path seeds from the halation's mask, not its own:
+/// with the two thresholds far apart the frames differ, and each is the
+/// CPU finish's.
+#[test]
+fn the_diffusion_reuse_path_is_the_halations_mask() {
+    let Some((device, queue)) = crate::testing::device("the diffusion reuse check") else {
+        return;
+    };
+    let (w, h) = (161usize, 121usize);
+    let image = half_rounded(&scene(w, h, Some((w / 2, h / 2))));
+    let film = greycard_edit::FilmEffects {
+        halation_amount: 0.6,
+        halation_threshold: 0.05,
+        diffusion_amount: 0.6,
+        diffusion_threshold: 0.6,
+        ..film_effects()
+    };
+    let own = edit_with(greycard_edit::FilmEffects {
+        diffusion_reuse_halation: false,
+        ..film
+    });
+    let reuse = edit_with(greycard_edit::FilmEffects {
+        diffusion_reuse_halation: true,
+        ..film
+    });
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(&image, None));
+    let gpu_own = gpu_frame(&mut renderer, &image, &own);
+    let gpu_reuse = gpu_frame(&mut renderer, &image, &reuse);
+    let cpu_own = cpu_frame(&image, &own);
+    let cpu_reuse = cpu_frame(&image, &reuse);
+    assert!(
+        gpu_own != gpu_reuse,
+        "the reuse path drew the same frame as the diffusion's own mask"
+    );
+    assert!(cpu_own != cpu_reuse, "the CPU masks agree: the case proves nothing");
+    for (name, gpu, cpu) in [
+        ("own mask", &gpu_own, &cpu_own),
+        ("reuse", &gpu_reuse, &cpu_reuse),
+    ] {
+        let (max, mean) = worst(gpu, cpu);
+        eprintln!("diffusion {name}: max {max} codes, mean {mean:.4}");
+        assert!(
+            max <= PARITY_MAX && mean <= PARITY_MEAN,
+            "{name}: max {max} codes, mean {mean:.4}"
+        );
+    }
+    // The reuse acts only through an acting halation: with none, it is the
+    // diffusion's own mask, on both paths.
+    let no_halation = greycard_edit::FilmEffects {
+        halation_amount: 0.0,
+        ..film
+    };
+    let own_no_halation = edit_with(greycard_edit::FilmEffects {
+        diffusion_reuse_halation: false,
+        ..no_halation
+    });
+    let reuse_no_halation = edit_with(greycard_edit::FilmEffects {
+        diffusion_reuse_halation: true,
+        ..no_halation
+    });
+    assert_eq!(
+        gpu_frame(&mut renderer, &image, &own_no_halation),
+        gpu_frame(&mut renderer, &image, &reuse_no_halation),
+        "without a halation the reuse is not the diffusion's own mask"
+    );
+    assert_eq!(
+        cpu_frame(&image, &own_no_halation),
+        cpu_frame(&image, &reuse_no_halation),
+        "the CPU reuse differs without a halation"
+    );
+}
+
+/// The diffusion clamps to the picture's largest channel: on a flat picture
+/// whose peak is its own value, the screen and the lift are taken back to
+/// the input, so the frame is the neutral one exactly; one white pixel
+/// raises the peak and the same flat area moves. The GPU is the CPU
+/// finish's in both.
+#[test]
+fn the_diffusion_clamps_to_the_pictures_peak() {
+    let Some((device, queue)) = crate::testing::device("the diffusion peak check") else {
+        return;
+    };
+    let (w, h) = (64usize, 48usize);
+    let flat = half_rounded(&made(w, h, |_, _| [0.5; 3]));
+    let peaked = half_rounded(&made(w, h, |x, y| {
+        if (x, y) == (1, 1) { [1.0; 3] } else { [0.5; 3] }
+    }));
+    let edit = edit_with(greycard_edit::FilmEffects {
+        diffusion_amount: 1.0,
+        diffusion_threshold: 0.1,
+        diffusion_rolloff: 0.0,
+        diffusion_mid_lift: 1.0,
+        ..film_effects()
+    });
+    let mut renderer = Renderer::new(&device, &queue);
+    for (name, image, clamped) in [("flat 0.5", &flat, true), ("one white pixel", &peaked, false)] {
+        renderer.upload(&Halves::from_image(image, None));
+        let neutral_gpu = gpu_frame(&mut renderer, image, &Edit::default());
+        let neutral_cpu = cpu_frame(image, &Edit::default());
+        let gpu = gpu_frame(&mut renderer, image, &edit);
+        let cpu = cpu_frame(image, &edit);
+        let (max, mean) = worst(&gpu, &cpu);
+        let moved = gpu != neutral_gpu;
+        eprintln!("peak case {name}: max {max} codes, mean {mean:.4}, moved {moved}");
+        assert!(
+            max <= PARITY_MAX && mean <= PARITY_MEAN,
+            "{name}: max {max} codes, mean {mean:.4}"
+        );
+        assert_eq!(moved, cpu != neutral_cpu, "{name}: the paths disagree on movement");
+        assert_eq!(
+            moved, !clamped,
+            "{name}: the peak clamp did not decide whether the diffusion shows"
+        );
+    }
+}
+
+/// A larger frame puts the tight radius at two half-resolution samples and
+/// the wide at six (the radius is the short edge's fraction), so the blur's
+/// multi-pass chain runs at a real width and the half-float planes take
+/// many passes of accumulation: still the CPU finish, within tolerance.
+#[test]
+fn the_gpu_film_is_the_cpu_finish_at_a_larger_radius() {
+    let Some((device, queue)) = crate::testing::device("the film's larger-radius parity") else {
+        return;
+    };
+    // The short edge is 900: (0.25 + 0.5) * 900 / 400 rounds to 2, wide 6.
+    let (w, h) = (901usize, 900usize);
+    let image = half_rounded(&scene(w, h, Some((w / 3, h / 2))));
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(&image, None));
+    for (name, edit) in effects() {
+        let gpu = gpu_frame(&mut renderer, &image, &edit);
+        let cpu = cpu_frame(&image, &edit);
+        let (max, mean) = worst(&gpu, &cpu);
+        eprintln!("{w}x{h} {name:18}: max {max} codes, mean {mean:.4}");
+        assert!(
+            max <= PARITY_MAX && mean <= PARITY_MEAN,
+            "{name}: max {max} codes, mean {mean:.4}"
+        );
+    }
 }

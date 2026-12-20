@@ -776,6 +776,20 @@ fn patch_0034_film_gpu_stage_markers_remain() {
         finish.contains("pub fn glow_radius("),
         "0034 lost: the shared radius kernel"
     );
+    let tests = read("native/vendor/greycard/crates/greycard-viewport/src/render/film_tests.rs");
+    for marker in [
+        "the_gpu_film_is_the_cpu_finish_per_effect_and_case",
+        "the_gpu_film_is_the_cpu_finish_at_a_larger_radius",
+        "the_crossover_preserves_luminance",
+        "the_diffusion_reuse_path_is_the_halations_mask",
+        "the_diffusion_clamps_to_the_pictures_peak",
+    ] {
+        assert!(tests.contains(marker), "0034 lost: {marker}");
+    }
+    assert!(
+        finish.contains("pub fn wb_crossover("),
+        "0034 lost: the crossover reference the parity test reads"
+    );
     assert!(
         read("native/greycard_ffi/src/viewport.rs").contains("pub film_bytes: u64"),
         "0034 lost: the memory report's film bytes"

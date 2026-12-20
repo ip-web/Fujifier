@@ -805,7 +805,7 @@ fn screen_hdr(c: [f32; 3], h: [f32; 3]) -> [f32; 3] {
 /// the global white balance the develop already applied, without
 /// sharing its control: the Fujifilm `WbShiftRed/Blue` recipe shift stays
 /// its own temperature/tint mapping in the C# side.
-fn wb_crossover(c: [f32; 3], film: &FilmPlan) -> [f32; 3] {
+pub fn wb_crossover(c: [f32; 3], film: &FilmPlan) -> [f32; 3] {
     let y = (LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2]).max(0.0);
     let u = (y.max(1e-6) / MID_GREY).log2();
     let ws = 1.0 - smoothstep(-2.0, 0.0, u);
