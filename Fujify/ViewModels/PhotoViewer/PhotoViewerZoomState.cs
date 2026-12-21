@@ -168,7 +168,15 @@ namespace Fujify.ViewModels
                 return false;
             }
 
-            double target = Math.Clamp(requestedZoom, _fitZoom, ViewportFrameMath.MaxUserZoom);
+            if (!double.IsFinite(requestedZoom))
+            {
+                return false;
+            }
+
+            // The fit floor wins over the shared user-zoom cap: a small image in a large
+            // viewport can fit above 100%, and an inverted clamp range would throw.
+            double maxZoom = Math.Max(_fitZoom, ViewportFrameMath.MaxUserZoom);
+            double target = Math.Clamp(requestedZoom, _fitZoom, maxZoom);
             if (Math.Abs(target - _zoom) <= Epsilon)
             {
                 return false;

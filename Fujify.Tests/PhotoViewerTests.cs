@@ -317,8 +317,34 @@ public sealed class PhotoViewerTests
         Assert.False(viewer.IsOpen);
     }
 
-    private static WriteableBitmap CreateBitmap(int width, int height)
+    [Fact]
+    public void Zoom_WhenFitIsAboveTheUserZoomCap_ClampsWithoutThrowing()
     {
+        var zoom = new PhotoViewerZoomState();
+        // A 320px image in a 4000px viewport fits at 12.5x, above the shared 6x user-zoom cap.
+        zoom.SetMetrics(4000, 4000, 320, 320);
+        Assert.Equal(12.5, zoom.FitZoom, 3);
+        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
+
+        // The fit floor wins over the cap: these used to throw an inverted-range
+        // ArgumentException from Math.Clamp.
+        Assert.False(zoom.ApplyZoom(9.0, 2000, 2000));
+        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
+
+        Assert.False(zoom.ToggleDoubleTap(2000, 2000));
+        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
+
+        Assert.False(zoom.ApplyZoom(20.0, 2000, 2000));
+        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
+
+        // A pinch is clamped the same way and never throws either.
+        Assert.True(zoom.BeginPinch(4000, 4000, 320, 320));
+        Assert.True(zoom.ApplyPinch(2.0, 2000, 2000));
+        zoom.EndPinch();
+        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
+    }
+
+    private static WriteableBitmap CreateBitmap(int width, int height)    {
         AvaloniaTestHost.EnsureInitialized();
         return new WriteableBitmap(
             new PixelSize(width, height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
