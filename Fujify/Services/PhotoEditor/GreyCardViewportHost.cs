@@ -2584,7 +2584,7 @@ namespace Fujify.Services.PhotoEditor
         /// edit on it, and auto takes the GPU only for what the stage
         /// covers.</summary>
         internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
-            (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
+            e.EffectiveDynamicRange == DynamicRangeChoice.Dr100 &&
             e.Calibration.IsNeutral &&
             !e.PointColors.Any(p => !p.IsNeutral) &&
             FilmIsGpuCompatible(e.Film) &&

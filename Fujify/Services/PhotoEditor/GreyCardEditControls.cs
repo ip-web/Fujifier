@@ -48,7 +48,7 @@ namespace Fujify.Services.PhotoEditor
             EditControlGroup.WbFineShift => Supported(group,
                 "The Fujifilm R/B fine shift maps to GreyCard's white balance as a custom target from the as-shot or preset temperature/tint."),
             EditControlGroup.DynamicRange => Supported(group,
-                "Dynamic range maps to GreyCard's continuous 100–400 highlight shoulder; a DR200/400 recipe is inherited until the slider is moved."),
+                "Dynamic range is one of DR100, DR200 or DR400 and maps to GreyCard's highlight shoulder; DR100 turns it off."),
             EditControlGroup.Detail => Supported(group,
                 "Texture, clarity and structure map to GreyCard's scene-linear local-contrast bands."),
             EditControlGroup.Defringe => Approximate(group,

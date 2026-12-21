@@ -291,7 +291,7 @@ namespace Fujify.Tests
                 vm.Contrast = 24f;
                 vm.Tint = -12f;
                 vm.Highlights = -45f;
-                vm.DynamicRange = 200;
+                vm.DynamicRange = DynamicRangeChoice.Dr200;
                 vm.Grain = EffectStrength.Strong;
 
                 vm.CopyRecipeCommand.Execute(null);
@@ -299,7 +299,7 @@ namespace Fujify.Tests
                 Assert.Equal(0f, vm.ExposureEv);
                 Assert.Equal(0f, vm.Contrast);
                 Assert.Equal(0f, vm.Highlights);
-                Assert.Equal(100, vm.DynamicRange);
+                Assert.Equal(DynamicRangeChoice.Dr100, vm.DynamicRange);
                 Assert.Equal(EffectStrength.Off, vm.Grain);
 
                 vm.SelectedPhoto = vm.Photos[1];
@@ -308,7 +308,7 @@ namespace Fujify.Tests
                 Assert.Equal(24f, vm.Contrast, 2);
                 Assert.Equal(-12f, vm.Tint, 2);
                 Assert.Equal(-45f, vm.Highlights, 2);
-                Assert.Equal(200, vm.DynamicRange);
+                Assert.Equal(DynamicRangeChoice.Dr200, vm.DynamicRange);
                 Assert.Equal(EffectStrength.Strong, vm.Grain);
 
                 vm.ToggleCompareCommand.Execute(null);
@@ -2771,7 +2771,7 @@ namespace Fujify.Tests
 
             var p = result.Parameters;
             Assert.Equal(FilmProfileId.RealaAce, p.FilmProfile);
-            Assert.Equal(400, p.DynamicRange);
+            Assert.Equal(DynamicRangeChoice.Dr400, p.DynamicRange);
             Assert.Equal(EffectStrength.Strong, p.Grain);
             Assert.Equal(65f, p.GrainAmount, 1);
             Assert.Equal(GrainSizeOption.Small, p.GrainSize);
@@ -2815,7 +2815,7 @@ namespace Fujify.Tests
             Assert.Equal("Kodak Tri-X Look", result.DetectedTitle);
             Assert.Equal(FilmProfileId.Acros, result.Parameters.FilmProfile);
             Assert.Equal(MonoColorFilter.Red, result.Parameters.MonoFilter);
-            Assert.Equal(200, result.Parameters.DynamicRange);
+            Assert.Equal(DynamicRangeChoice.Dr200, result.Parameters.DynamicRange);
             Assert.Equal(EffectStrength.Weak, result.Parameters.Grain);
             Assert.Equal(GrainSizeOption.Large, result.Parameters.GrainSize);
             Assert.Equal(WhiteBalancePreset.Daylight, result.Parameters.WhiteBalance);
@@ -2851,7 +2851,7 @@ namespace Fujify.Tests
             Assert.True(result.Success);
             Assert.Equal(8, result.SettingsAppliedCount);
             Assert.Equal(FilmProfileId.RealaAce, result.Parameters.FilmProfile);
-            Assert.Equal(400, result.Parameters.DynamicRange);
+            Assert.Equal(DynamicRangeChoice.Dr400, result.Parameters.DynamicRange);
             Assert.Equal(EffectStrength.Weak, result.Parameters.ColorChrome);
             Assert.Equal(EffectStrength.Strong, result.Parameters.Grain);
             Assert.Equal(GrainSizeOption.Large, result.Parameters.GrainSize);
@@ -2908,7 +2908,7 @@ namespace Fujify.Tests
                 // Preserves framing crop while applying recipe values
                 Assert.Equal(0.1f, vm.CropLeft, 2);
                 Assert.Equal(0.8f, vm.CropWidth, 2);
-                Assert.Equal(200, vm.DynamicRange);
+                Assert.Equal(DynamicRangeChoice.Dr200, vm.DynamicRange);
                 Assert.Equal(EffectStrength.Weak, vm.Grain);
                 Assert.Equal(-1, vm.WbShiftRed);
                 Assert.Equal(2, vm.WbShiftBlue);
@@ -2926,7 +2926,7 @@ namespace Fujify.Tests
                 // Undo cleanly restores pre-import state
                 Assert.True(vm.CanUndo);
                 vm.UndoCommand.Execute(null);
-                Assert.Equal(100, vm.DynamicRange);
+                Assert.Equal(DynamicRangeChoice.Dr100, vm.DynamicRange);
                 Assert.Equal(EffectStrength.Off, vm.Grain);
             }
             finally

@@ -149,7 +149,7 @@ namespace Fujify.Services.Camera
             float exposureGain = MathF.Pow(2f, p.ExposureEv);
             float contrastSlope = 1f + (p.Contrast / 100f) * 0.55f;
             float lutBlend = Math.Clamp(p.LutStrength / 100f, 0f, 1f);
-            int dr = p.DynamicRange;
+            int dr = (int)p.EffectiveDynamicRange;
             float drK = dr is 200 or 400
                 ? ((dr / 100f) - 1f) / (((dr / 100f) - 0.18f) * (1f - 0.18f))
                 : 0f;

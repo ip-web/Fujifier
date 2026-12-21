@@ -303,7 +303,7 @@ namespace Fujify.Tests
                     FilmProfile = FilmProfileId.Neutral,
                     WhiteBalance = WhiteBalancePreset.AsShot,
                     TemperatureKelvin = 5500f,
-                    DynamicRange = 100,
+                    DynamicRange = DynamicRangeChoice.Dr100,
                     LutStrength = 100f
                 };
                 var frames = new List<CameraBurstFrame> { MakeBgraFrame(8, 8, 100, 120, 140) };
@@ -354,7 +354,7 @@ namespace Fujify.Tests
             FilmProfile = FilmProfileId.Neutral,
             WhiteBalance = WhiteBalancePreset.AsShot,
             TemperatureKelvin = 5500f,
-            DynamicRange = 100,
+            DynamicRange = DynamicRangeChoice.Dr100,
             LutStrength = 100f
         };
 
@@ -485,4 +485,4 @@ namespace Fujify.Tests
             return dir;
         }
     }
-}
+}

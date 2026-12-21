@@ -244,7 +244,7 @@ namespace Fujify.Tests
             TemperatureKelvin = 5500f,
             Tint = 0f,
             ExposureEv = 0f,
-            DynamicRange = 100,
+            DynamicRange = DynamicRangeChoice.Dr100,
             Contrast = 0f,
             LutStrength = 100f
         };

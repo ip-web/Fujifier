@@ -333,9 +333,11 @@ namespace Fujify.Tests
             switch (kind)
             {
                 case "dynamic-range":
-                    edit.DynamicRange = 200;
+                    edit.DynamicRange = DynamicRangeChoice.Dr200;
                     break;
                 case "greycard-dynamic-range":
+                    // Legacy continuous shoulder, folded into DR200 by the
+                    // EffectiveDynamicRange migration until it is cleared.
                     edit.GreyCardDynamicRange = 250f;
                     break;
                 case "calibration":
