@@ -112,12 +112,18 @@ namespace Fujify.Services.PhotoEditor
         internal const double GpuAvailableFraction = 0.875;
 
         /// <summary>The share of the shared CPU/GPU pool the viewport may
-        /// claim on a mobile device. A phone has one pool for everything and
-        /// no separate VRAM: the editor's decode, the native engine, the
-        /// preview bitmaps, the OS and the other apps all live in it, so half
-        /// is the conservative share (the desktop 87.5% assumes a dedicated
-        /// adapter budget the OS already isolated). It is a fraction, not a
-        /// cap: it scales with what the device reports available.</summary>
+        /// claim on a mobile device (Android and iOS). A phone has one pool
+        /// for everything and no separate VRAM: the engine's base image and
+        /// L* plane, the RAW decode, the preview bitmaps, the OS and the
+        /// other apps all live in it, so half is the conservative share (the
+        /// desktop 87.5% assumes a dedicated adapter budget the OS already
+        /// isolated). The adapter-side reduction is what makes half
+        /// workable: one viewport source for a 60 MP RAW on an 8192-limit
+        /// adapter is ~180 MB (4752x3168 float RGB, a factor-2 box
+        /// reduction), not the 722 MB of the full float source. It is a
+        /// fraction, not a cap: it scales with what the device reports
+        /// available, and the budget is a ceiling on the evictable slots and
+        /// the source cache, not an allocation the viewport always takes.</summary>
         internal const double MobileSharedPoolFraction = 0.5;
 
         /// <summary>Tunable: the share of available system RAM the CPU-side
@@ -217,9 +223,15 @@ namespace Fujify.Services.PhotoEditor
     /// <c>GlobalMemoryStatusEx</c>; Android reads <c>/proc/meminfo</c>'s
     /// <c>MemAvailable</c> (the kernel's own estimate of what a new
     /// allocation can take, the right number for a shared phone pool);
-    /// elsewhere the available system memory comes from
-    /// <see cref="GC.GetGCMemoryInfo"/> and the GPU side from the platform's
-    /// best effort (Linux DRM sysfs, nothing on macOS or Android).
+    /// iOS reads <c>os_proc_available_memory</c> (the process's headroom
+    /// before jetsam, see <see cref="IosMemory"/>); macOS reads libSystem's
+    /// host VM statistics (free and inactive pages times the page size, the
+    /// same view of the shared pool - speculative pages are already counted
+    /// in free); elsewhere the available system memory comes from
+    /// <see cref="GC.GetGCMemoryInfo"/>. The GPU side is the platform's best
+    /// effort: DXGI on Windows, DRM sysfs on Linux, and nothing on Android,
+    /// iOS or macOS, where no per-process budget is reachable without GPU
+    /// bindings.
     /// </summary>
     internal sealed class ViewportMemoryProbe : IViewportMemoryProbe
     {
@@ -228,6 +240,15 @@ namespace Fujify.Services.PhotoEditor
             GreyCardViewportBackend backend,
             GreyCardViewportAdapterType adapterType)
         {
+            // iOS: os_proc_available_memory is the process's own headroom
+            // before jetsam, the only honest pool figure here (see
+            // IosMemory). It is queried once per Query; 0 (an app extension,
+            // a missing symbol) keeps the GC figure as the fallback.
+            if (OperatingSystem.IsIOS())
+            {
+                long processAvailable = IosMemory.AvailableBytes();
+                return IosMemory.Snapshot(processAvailable, SystemAvailableBytes());
+            }
             long systemAvailable = SystemAvailableBytes();
             if (OperatingSystem.IsWindows())
             {
@@ -256,10 +277,23 @@ namespace Fujify.Services.PhotoEditor
                     budget, used, systemAvailable,
                     budget > 0 ? "drm-sysfs" : "system", budget);
             }
-            // macOS: the Metal heap size is only reachable through Metal
-            // bindings this core does not carry. The adapter-reported
-            // limits are per allocation, so the system RAM part is the
-            // only honest input there.
+            if (OperatingSystem.IsMacOS())
+            {
+                // Metal has no per-process budget query a non-Metal process
+                // can use; the host's own VM statistics are the honest view
+                // of the shared CPU/GPU pool.
+                long hostAvailable = MacOsMemory.AvailableBytes();
+                if (hostAvailable > 0)
+                {
+                    return new ViewportMemorySnapshot(0, 0, hostAvailable, "host-statistics");
+                }
+            }
+            // macOS (only when the host statistics failed): Metal's
+            // recommendedMaxWorkingSetSize is reachable only through Metal
+            // bindings this core does not carry, and it is not a
+            // per-allocation budget anyway. The GPU fields stay 0, so
+            // ViewportMemoryBudget.Compute gives an integrated (Metal)
+            // adapter 87.5% of the available system pool.
             return new ViewportMemorySnapshot(0, 0, systemAvailable, "system");
         }
 

@@ -106,7 +106,8 @@ namespace Fujify.Services
         // Photo Editor Preferences
         public string EditorRenderEngine { get; set; } = "GreyCard"; // legacy key; "Fujify" from older files resolves to GreyCard
         // Null means the user never chose a viewport-rendering mode: the
-        // platform default applies (Auto on Windows x64, CPU elsewhere).
+        // platform default applies (Auto on Windows x64, Android and iOS;
+        // CPU elsewhere).
         // An explicit CPU (or Auto/GPU) is persisted and always wins. The
         // property is omitted while null so merely opening the preferences
         // never turns the effective default into a stored choice.

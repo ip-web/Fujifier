@@ -80,6 +80,16 @@ namespace Fujify.Views
         private readonly ViewportGestureOwner _gestureOwner = new();
         private readonly Dictionary<int, IPointer> _pinchContacts = new();
         private ViewportPinchSession? _pinchSession;
+        private readonly ViewportTouchPadPinch _touchPadPinch = new();
+        // Trackpad magnify has no ScaleOrigin: the focal point is latched
+        // where the gesture started.
+        private Point? _touchPadPinchOrigin;
+        private bool _touchPadPinchOwnsSession;
+        // True from the magnify Started we own until its MagnifyEnded: the
+        // wheel stays suppressed even when the adapter aborts early (a tool
+        // took the gesture or the pointer left), because the physical
+        // magnify keeps sending events until it ends.
+        private bool _touchPadMagnifyInFlight;
         private bool _suppressZoomSync;
         private bool _releasingPinchCaptures;
         private int _remainingContactsAfterPinch;
@@ -254,6 +264,12 @@ namespace Fujify.Views
                 _viewportHost.GestureRecognizers.Add(new PinchGestureRecognizer());
                 _viewportHost.Pinch += Viewport_Pinch;
                 _viewportHost.PinchEnded += Viewport_PinchEnded;
+                // A macOS trackpad pinch is a mouse-pointer magnify gesture,
+                // not a touch/pen Pinch: the adapter feeds it into the same
+                // focal session (see ViewportTouchPadPinch).
+                _viewportHost.PointerTouchPadGestureMagnifyStarted += Viewport_TouchPadMagnifyStarted;
+                _viewportHost.PointerTouchPadGestureMagnify += Viewport_TouchPadMagnify;
+                _viewportHost.PointerTouchPadGestureMagnifyEnded += Viewport_TouchPadMagnifyEnded;
                 _viewportHost.SizeChanged += (_, _) =>
                 {
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
@@ -558,7 +574,7 @@ namespace Fujify.Views
             // No contact survives leaving the tree: a stale entry would block
             // the next gesture.
             _pinchContacts.Clear();
-            _pinchSession = null;
+            DiscardPinchState();
             _gestureOwner.Reset();
             _remainingContactsAfterPinch = 0;
             _boundVm?.SuspendViewportHost("view hidden");
@@ -691,6 +707,7 @@ namespace Fujify.Views
             _lastRefHeight = 0;
             _lastLayoutCompact = null;
             _pendingSpotSourcePt = null;
+            DiscardPinchState();
             if (_previewImage != null)
             {
                 _previewImage.RenderTransform = null;
@@ -707,6 +724,9 @@ namespace Fujify.Views
             if (e.PropertyName is nameof(PhotoEditorViewModel.SelectedPhoto))
             {
                 _pendingSpotSourcePt = null;
+                // A pending pinch belongs to the previous photo: drop it
+                // without flushing its stale start zoom/reference dims.
+                DiscardPinchState();
                 if (_previewImage != null)
                 {
                     _previewImage.RenderTransform = null;
@@ -1446,6 +1466,10 @@ namespace Fujify.Views
         private void Viewport_Pinch(object? sender, PinchEventArgs e)
         {
             if (_boundVm == null || _viewportHost == null) return;
+            // Never merge a touch pinch into a trackpad magnify gesture: end
+            // the magnify first (it flushes its own final target) so the
+            // touch gesture starts from the current view.
+            if (_touchPadPinch.IsActive) EndTouchPadPinch();
             if (IsToolGestureActive)
             {
                 // A modal tool owns the contacts; the view must not move.
@@ -1454,33 +1478,31 @@ namespace Fujify.Views
             }
             // A platform pinch (touchpad) has no PointerPressed to clear the
             // finished session, so a new Pinch starts a fresh gesture itself.
-            if (_pinchSession is { HasEnded: true }) _pinchSession = null;
-            if (_pinchSession == null && !TryBeginPinch())
+            ViewportPinchSession? session = _pinchSession;
+            if (session is { HasEnded: true }) session = null;
+            session ??= TryBeginPinch();
+            _pinchSession = session;
+            if (session == null)
             {
                 e.Handled = true;
                 return;
             }
 
-            if (_pinchSession != null &&
-                _pinchSession.TryApply(e.Scale, e.ScaleOrigin.X, e.ScaleOrigin.Y, out ViewportPinchTarget target))
+            if (session.TryApply(e.Scale, e.ScaleOrigin.X, e.ScaleOrigin.Y, out ViewportPinchTarget target))
             {
-                // The target doubles as the pending view: the pump applies the
-                // matrix and notifies the ROI once per tick.
-                _appliedScale = target.DipScale;
-                _panX = target.PanX;
-                _panY = target.PanY;
-                _viewportStageDirty = true;
-                RequestViewportRefresh();
+                ApplyPinchTarget(target);
             }
             e.Handled = true;
         }
 
-        private bool TryBeginPinch()
+        /// <summary>Arms a focal pinch from the applied transform. Returns the
+        /// armed session, or null when the viewport is not ready.</summary>
+        private ViewportPinchSession? TryBeginPinch()
         {
-            if (_boundVm == null || _viewportHost == null || _appliedScale <= 0) return false;
+            if (_boundVm == null || _viewportHost == null || _appliedScale <= 0) return null;
             int refW = _boundVm.ReferencePixelWidth;
             int refH = _boundVm.ReferencePixelHeight;
-            if (refW <= 0 || refH <= 0) return false;
+            if (refW <= 0 || refH <= 0) return null;
 
             // Two contacts end the single-finger pan. Its capture already
             // belongs to the recognizer, so the pending pan is flushed without
@@ -1501,7 +1523,7 @@ namespace Fujify.Views
             var session = new ViewportPinchSession();
             if (!session.TryBegin(startZoom, _panX, _panY, dpiScale, vpW, vpH, refW, refH))
             {
-                return false;
+                return null;
             }
             _pinchSession = session;
 
@@ -1516,7 +1538,7 @@ namespace Fujify.Views
             {
                 _suppressZoomSync = false;
             }
-            return true;
+            return session;
         }
 
         /// <summary>
@@ -1551,6 +1573,169 @@ namespace Fujify.Views
             _remainingContactsAfterPinch = Math.Max(0, _pinchContacts.Count - 1);
             ReleasePinchContactCaptures();
             _pinchContacts.Clear();
+        }
+
+        /// <summary>
+        /// macOS trackpad pinch: Avalonia reports AppKit's NSEvent.magnification
+        /// as PointerTouchPadGestureMagnify* events on a mouse pointer, with an
+        /// incremental delta instead of PinchEventArgs.Scale. The adapter folds
+        /// the deltas into a cumulative scale; this handler feeds the same focal
+        /// session as <see cref="Viewport_Pinch"/> and never touches the
+        /// touch/pen contact bookkeeping (a mouse gesture has no contacts).
+        /// </summary>
+        private void Viewport_TouchPadMagnifyStarted(object? sender, PointerTouchPadGestureStartedEventArgs e)
+        {
+            if (_viewportHost == null) return;
+            if (!TryBeginTouchPadPinch(e)) return;
+            _touchPadPinchOrigin = e.GetPosition(_viewportHost);
+            _touchPadMagnifyInFlight = true;
+            e.Handled = true;
+        }
+
+        private void Viewport_TouchPadMagnify(object? sender, PointerDeltaEventArgs e)
+        {
+            if (_viewportHost == null || _boundVm == null) return;
+            // Begin only on PointerTouchPadGestureMagnifyStarted: Avalonia's
+            // gesture tracker raises MagnifyEnded only for a gesture it saw
+            // start, so a lazily begun phase-None delta stream could never be
+            // ended (stuck session, permanently swallowed wheel). None-phase
+            // deltas are ignored and left unhandled.
+            if (!_touchPadPinch.IsActive) return;
+
+            if (_touchPadPinch.ShouldAbort(IsToolGestureActive, IsPointerOverViewport(e)))
+            {
+                // A modal tool took the gesture, or the pointer left the
+                // viewport: stop owning it and swallow the rest of it.
+                EndTouchPadPinch();
+                e.Handled = true;
+                return;
+            }
+            if (_pinchSession is { IsActive: true } && !_touchPadPinchOwnsSession)
+            {
+                // A touch/pen pinch owns the shared session: do not merge the
+                // two gestures into one cumulative scale.
+                EndTouchPadPinch();
+                e.Handled = true;
+                return;
+            }
+
+            // macOS sets X and Y to the same magnification; prefer the axis
+            // that actually carries the value on any backend.
+            double magnification = Math.Abs(e.Delta.Y) >= Math.Abs(e.Delta.X) ? e.Delta.Y : e.Delta.X;
+            if (!_touchPadPinch.Accumulate(magnification, out double cumulativeScale))
+            {
+                // Jitter (or an unusable delta) is swallowed, never applied.
+                e.Handled = true;
+                return;
+            }
+
+            ViewportPinchSession? session = _pinchSession;
+            if (session is { HasEnded: true }) session = null;
+            if (session == null)
+            {
+                session = TryBeginPinch();
+                if (session == null)
+                {
+                    EndTouchPadPinch();
+                    e.Handled = true;
+                    return;
+                }
+                _touchPadPinchOwnsSession = true;
+            }
+            _pinchSession = session;
+            Point origin = _touchPadPinchOrigin ?? e.GetPosition(_viewportHost);
+            if (session.TryApply(cumulativeScale, origin.X, origin.Y, out ViewportPinchTarget target))
+            {
+                ApplyPinchTarget(target);
+            }
+            e.Handled = true;
+        }
+
+        private void Viewport_TouchPadMagnifyEnded(object? sender, PointerTouchPadGestureEndedEventArgs e)
+        {
+            bool wasInFlight = _touchPadMagnifyInFlight;
+            _touchPadMagnifyInFlight = false;
+            if (!_touchPadPinch.IsActive)
+            {
+                if (wasInFlight) e.Handled = true;
+                return;
+            }
+            e.Handled = true;
+            EndTouchPadPinch();
+        }
+
+        /// <summary>Begin decision for the magnify Started event. The adapter
+        /// owns the policy; the view supplies the current facts.</summary>
+        private bool TryBeginTouchPadPinch(PointerEventArgs e)
+        {
+            if (_boundVm == null || _viewportHost == null) return false;
+            var input = new TouchPadPinchBeginInput(
+                IsMousePointer: e.Pointer.Type == PointerType.Mouse,
+                TouchPinchActive: _pinchSession is { IsActive: true },
+                ToolGestureActive: IsToolGestureActive,
+                PointerOverViewport: IsPointerOverViewport(e),
+                ViewportReady: _boundVm.HasSelectedPhoto &&
+                    _appliedScale > 0 &&
+                    _boundVm.ReferencePixelWidth > 0 &&
+                    _boundVm.ReferencePixelHeight > 0);
+            return _touchPadPinch.Begin(input);
+        }
+
+        private bool IsPointerOverViewport(PointerEventArgs e)
+        {
+            if (_viewportHost == null || !_viewportHost.IsEffectivelyVisible) return false;
+            Rect bounds = _viewportHost.Bounds;
+            if (bounds.Width <= 1 || bounds.Height <= 1) return false;
+            Point position = e.GetPosition(_viewportHost);
+            return position.X >= 0 && position.Y >= 0 &&
+                position.X <= bounds.Width && position.Y <= bounds.Height;
+        }
+
+        /// <summary>Ends the trackpad gesture once. Only a session this
+        /// gesture started is ended, so a touch/pen pinch sharing the field
+        /// cannot be torn down by a stray magnify end.</summary>
+        private void EndTouchPadPinch()
+        {
+            bool ownsSession = _touchPadPinchOwnsSession;
+            _touchPadPinchOwnsSession = false;
+            _touchPadPinchOrigin = null;
+            if (!_touchPadPinch.End()) return;
+            if (!ownsSession || _pinchSession == null) return;
+            if (!_pinchSession.TryEnd(out bool needsFinalFlush)) return;
+            if (needsFinalFlush)
+            {
+                FlushViewportStageTarget(force: true, pinchFlush: true);
+                _boundVm?.RequestViewportExactFrame();
+            }
+        }
+
+        private void ResetTouchPadPinch()
+        {
+            _touchPadPinch.Reset();
+            _touchPadPinchOrigin = null;
+            _touchPadPinchOwnsSession = false;
+            _touchPadMagnifyInFlight = false;
+        }
+
+        /// <summary>Drops a pending pinch and the trackpad gesture without
+        /// flushing: the photo (or the whole view model) they belonged to is
+        /// gone, so their latched start zoom and reference dims are stale.</summary>
+        private void DiscardPinchState()
+        {
+            if (_pinchSession is { IsActive: true }) _pinchSession.TryEnd(out _);
+            _pinchSession = null;
+            ResetTouchPadPinch();
+        }
+
+        /// <summary>Applies a pinch target as the pending view: the pump
+        /// applies the matrix and notifies the ROI once per tick.</summary>
+        private void ApplyPinchTarget(ViewportPinchTarget target)
+        {
+            _appliedScale = target.DipScale;
+            _panX = target.PanX;
+            _panY = target.PanY;
+            _viewportStageDirty = true;
+            RequestViewportRefresh();
         }
 
         /// <summary>Releases the pinch recognizer's hold on the tracked
@@ -1795,6 +1980,14 @@ namespace Fujify.Views
 
         private void Viewport_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
         {
+            if (_touchPadPinch.ShouldSuppressWheel || _touchPadMagnifyInFlight)
+            {
+                // A trackpad magnify is in flight (even if the adapter already
+                // aborted): an interleaved scroll must not zoom or pan a
+                // second time.
+                e.Handled = true;
+                return;
+            }
             if (_boundVm == null || !_boundVm.HasSelectedPhoto || _viewportHost == null) return;
 
             int refW = _boundVm.ReferencePixelWidth;

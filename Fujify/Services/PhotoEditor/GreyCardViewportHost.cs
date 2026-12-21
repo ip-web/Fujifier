@@ -31,8 +31,8 @@ using static Fujify.Services.PhotoEditor.GreyCardNative;
 namespace Fujify.Services.PhotoEditor
 {
     /// <summary>The OS families the viewport default distinguishes. Windows
-    /// (x64 only) and Android enable the GPU adapter; macOS, Linux and iOS
-    /// keep the CPU preview.</summary>
+    /// (x64 only), Android, iOS and macOS enable the GPU adapter; Linux
+    /// keeps the CPU preview.</summary>
     internal enum ViewportPlatformOs
     {
         Windows,
@@ -55,13 +55,17 @@ namespace Fujify.Services.PhotoEditor
             return ViewportPlatformOs.Other;
         }
 
-        /// <summary>Android (any architecture) and Windows x64 resolve a
-        /// never-chosen preference to Auto: the GPU viewport is the default
-        /// where it was measured to help. Windows ARM64, macOS, Linux and
-        /// iOS stay on the CPU preview.</summary>
+        /// <summary>Android and iOS (any architecture: an iOS device is
+        /// arm64, the simulator arm64 or x64), macOS and Windows x64 resolve
+        /// a never-chosen preference to Auto: the GPU viewport is the default
+        /// where it was measured to help. Windows ARM64/X86 and Linux stay
+        /// on the CPU preview. A saved preference and
+        /// <see cref="ViewportHostOptions.EnvironmentVariable"/> still win
+        /// (<see cref="Resolve"/>).</summary>
         public static ViewportRenderingPreference DefaultPreference(
             ViewportPlatformOs os, Architecture architecture) =>
-            os == ViewportPlatformOs.Android ||
+            os is ViewportPlatformOs.Android or ViewportPlatformOs.IOS ||
+            os == ViewportPlatformOs.MacOS ||
             (os == ViewportPlatformOs.Windows && architecture == Architecture.X64)
                 ? ViewportRenderingPreference.Auto
                 : ViewportRenderingPreference.Cpu;
