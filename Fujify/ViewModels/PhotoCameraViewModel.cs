@@ -21,6 +21,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -128,7 +129,18 @@ namespace Fujify.ViewModels
         private byte[]? _gradedFrameBuf;
         private readonly WriteableBitmap?[] _viewfinderPool = new WriteableBitmap?[2];
         private int _viewfinderPoolIdx;
-        private readonly int[] _histBins = new int[256];
+        private readonly PreviewHistogram _previewHistogram = new();
+        private readonly PreviewHistogram _histogramTake = new();
+        private readonly CameraHistogramPublisher _histogramPublisher = new();
+        private readonly CameraHistogramDisplay _histogramDisplay = new();
+        // Cached so the throttled UI post does not allocate a delegate per update.
+        private readonly Action _applyPendingHistogramAction;
+        // Cached PropertyChanged args: the overlay raises these at 12.5 Hz, and
+        // SetProperty would allocate a fresh args object for every raise.
+        private static readonly PropertyChangedEventArgs HistLumaPointsArgs = new(nameof(HistLumaPoints));
+        private static readonly PropertyChangedEventArgs HistRedPointsArgs = new(nameof(HistRedPoints));
+        private static readonly PropertyChangedEventArgs HistGreenPointsArgs = new(nameof(HistGreenPoints));
+        private static readonly PropertyChangedEventArgs HistBluePointsArgs = new(nameof(HistBluePoints));
         private int _frameProcessingBusy;
         private volatile bool _isRunning;
         private readonly SemaphoreSlim _sessionGate = new(1, 1);
@@ -205,6 +217,7 @@ namespace Fujify.ViewModels
             _cameraService = cameraService;
             _openInEditorCallback = openInEditorCallback;
             _closeCameraCallback = closeCameraCallback;
+            _applyPendingHistogramAction = ApplyPendingHistogram;
 
             BuildFilmOptions();
             RebuildRailOptions();
@@ -482,18 +495,12 @@ namespace Fujify.ViewModels
         private float _zoomRangeMin = 1.0f;
         private float _zoomRangeMax = 10.0f;
 
-        private Points _histLumaPoints = new();
-        public Points HistLumaPoints
-        {
-            get => _histLumaPoints;
-            private set
-            {
-                if (SetProperty(ref _histLumaPoints, value))
-                {
-                    HasHistogramData = value != null && value.Count > 0;
-                }
-            }
-        }
+        // The display keeps two collections per channel and swaps them, so each
+        // raise hands the binding a different reference without allocating one.
+        public Points HistLumaPoints => _histogramDisplay.Luma;
+        public Points HistRedPoints => _histogramDisplay.Red;
+        public Points HistGreenPoints => _histogramDisplay.Green;
+        public Points HistBluePoints => _histogramDisplay.Blue;
 
         private bool _hasHistogramData;
         /// <summary>True once a non-empty histogram point set has arrived from the CPU frame loop.
@@ -706,9 +713,10 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
-        /// Opens the in-app camera gallery owned by <see cref="MainViewModel"/>. That command
-        /// deactivates the camera (which stops the session) and shows the gallery; this VM only
-        /// closes the options sheet and forwards the request on the UI thread.
+        /// Opens the Library scoped to the camera capture folder (owned by
+        /// <see cref="MainViewModel"/>). That command deactivates the camera (which stops the
+        /// session) and shows the scoped Library; this VM only closes the options sheet and
+        /// forwards the request on the UI thread.
         /// </summary>
         private void OpenGallery()
         {
@@ -1214,7 +1222,7 @@ namespace Fujify.ViewModels
                 camera.FilmProfile = _recipe.FilmProfile.ToString();
                 camera.CustomLutId = _recipe.CustomLutId;
                 camera.LutStrength = _recipe.LutStrength;
-                camera.DynamicRange = _recipe.DynamicRange;
+                camera.DynamicRange = (int)_recipe.DynamicRange;
                 camera.WbShiftR = _recipe.WbShiftRed;
                 camera.WbShiftB = _recipe.WbShiftBlue;
                 camera.Tint = _recipe.Tint;
@@ -1633,13 +1641,14 @@ namespace Fujify.ViewModels
 
         public int DynamicRange
         {
-            get => _recipe.DynamicRange;
+            get => (int)_recipe.DynamicRange;
             set
             {
-                int norm = value is 200 or 400 ? value : 100;
-                if (_recipe.DynamicRange != norm)
+                DynamicRangeChoice norm = DynamicRangeChoices.FromStoredValue(value);
+                if (_recipe.DynamicRange != norm || _recipe.GreyCardDynamicRange != null)
                 {
                     _recipe.DynamicRange = norm;
+                    _recipe.GreyCardDynamicRange = null;
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(IsDr100));
                     OnPropertyChanged(nameof(IsDr200));
@@ -1649,9 +1658,9 @@ namespace Fujify.ViewModels
                 }
             }
         }
-        public bool IsDr100 => DynamicRange == 100;
-        public bool IsDr200 => DynamicRange == 200;
-        public bool IsDr400 => DynamicRange == 400;
+        public bool IsDr100 => _recipe.DynamicRange == DynamicRangeChoice.Dr100;
+        public bool IsDr200 => _recipe.DynamicRange == DynamicRangeChoice.Dr200;
+        public bool IsDr400 => _recipe.DynamicRange == DynamicRangeChoice.Dr400;
 
         public float TemperatureKelvin
         {
@@ -1961,7 +1970,7 @@ namespace Fujify.ViewModels
                 Interlocked.Exchange(ref _zoomFlushPending, 0);
                 IsStarting = true;
                 ViewfinderBitmap = null;
-                HistLumaPoints = new Points();
+                ResetHistogramOverlay();
                 StatusMessage = "Starting film camera...";
 
                 LoadSavedRecipes();
@@ -3651,7 +3660,9 @@ namespace Fujify.ViewModels
             _recipe.SpektrafilmPaper = spektrafilmPaper;
             _recipe.SpektrafilmOptions = spektrafilmFilm == null ? null : camera.SpektrafilmOptions;
             _recipe.LutStrength = CameraSettings.NormalizeLutStrength(camera.LutStrength);
-            _recipe.DynamicRange = CameraSettings.NormalizeDynamicRange(camera.DynamicRange);
+            _recipe.DynamicRange = DynamicRangeChoices.FromStoredValue(
+                CameraSettings.NormalizeDynamicRange(camera.DynamicRange));
+            _recipe.GreyCardDynamicRange = null;
             _recipe.WbShiftRed = CameraSettings.NormalizeWbShift(camera.WbShiftR);
             _recipe.WbShiftBlue = CameraSettings.NormalizeWbShift(camera.WbShiftB);
             _recipe.Tint = CameraSettings.NormalizeTint(camera.Tint);
@@ -4000,8 +4011,14 @@ namespace Fujify.ViewModels
                         _gradedFrameBuf = new byte[workBytes];
                     }
 
-                    bool showHistogram = _showHistogram;
-                    int[]? histogram = showHistogram ? _histBins : null;
+                    bool showHistogram = Volatile.Read(ref _showHistogram);
+                    // Bin only when the next UI update is due: the pending slot already
+                    // holds a frame at most one throttle interval old, so a skipped
+                    // frame costs nothing visible.
+                    PreviewHistogram? histogram =
+                        showHistogram && _histogramPublisher.IsUpdateDue(Environment.TickCount64)
+                            ? _previewHistogram
+                            : null;
                     if (!CameraPreviewEngineRouter.TryApply(
                             _recipe.RenderingEngine, _fotufilmPreviewLut.Current,
                             _spektrafilmPreviewLut.Current,
@@ -4011,7 +4028,7 @@ namespace Fujify.ViewModels
                         _previewRenderer.ApplyToPreviewBgra(
                             gradedSource, workWidth, workHeight, _gradedFrameBuf, histogram, dither: true);
                     }
-                    Points? histPoints = showHistogram ? BuildMiniHistogram(_histBins) : null;
+                    if (histogram != null) PublishHistogramIfDue();
 
                     // Geometry only: centre-crop the graded preview to the capture aspect so the
                     // CPU viewfinder framing matches the still. The HUD applies the same crop to
@@ -4072,7 +4089,6 @@ namespace Fujify.ViewModels
                             ViewfinderBitmap = wb;
                             PreviewFrameWidth = workWidth;
                             PreviewFrameHeight = workHeight;
-                            if (histPoints != null) HistLumaPoints = histPoints;
                         }
                         catch
                         {
@@ -4165,20 +4181,50 @@ namespace Fujify.ViewModels
             });
         }
 
-        private static Points BuildMiniHistogram(int[] bins)
+        /// <summary>
+        /// Frame-worker side of the histogram handoff: stores the newest bins and,
+        /// at most once per <see cref="CameraHistogramPublisher.MinIntervalMs"/>,
+        /// schedules one UI post. The slot is latest-wins, so a slow UI thread
+        /// never builds a backlog.
+        /// </summary>
+        private void PublishHistogramIfDue()
         {
-            const double w = 88.0;
-            const double h = 28.0;
-            const int buckets = 44;
-            double[] heights = CameraHistogramMath.BucketedHeights(bins, buckets);
-            var pts = new Points { new Point(0, h) };
-            for (int i = 0; i < buckets; i++)
-            {
-                double x = i * w / (buckets - 1);
-                pts.Add(new Point(x, h - heights[i] * (h - 2.0)));
-            }
-            pts.Add(new Point(w, h));
-            return pts;
+            if (!_histogramPublisher.TryStore(_previewHistogram, Environment.TickCount64)) return;
+            Dispatcher.UIThread.Post(_applyPendingHistogramAction, DispatcherPriority.Render);
+        }
+
+        /// <summary>
+        /// UI side of the histogram handoff: rebuilds the four channel polygons from
+        /// the latest pending bins. Always takes the pending slot so the in-flight
+        /// flag is released even when the camera or the overlay has gone away.
+        /// </summary>
+        private void ApplyPendingHistogram()
+        {
+            if (!_histogramPublisher.TryTake(_histogramTake)) return;
+            if (!_isRunning || !Volatile.Read(ref _showHistogram)) return;
+            ApplyHistogramToOverlay(_histogramTake);
+        }
+
+        /// <summary>
+        /// UI-side overlay update: rebuilds the four channel polygons in place and
+        /// raises their cached change notifications. Also the headless seam the
+        /// allocation contract drives directly.
+        /// </summary>
+        internal void ApplyHistogramToOverlay(PreviewHistogram bins)
+        {
+            _histogramDisplay.Update(bins);
+            OnPropertyChanged(HistLumaPointsArgs);
+            OnPropertyChanged(HistRedPointsArgs);
+            OnPropertyChanged(HistGreenPointsArgs);
+            OnPropertyChanged(HistBluePointsArgs);
+            if (!_hasHistogramData) HasHistogramData = true;
+        }
+
+        /// <summary>Drops the previous session's histogram at start; the next bin set repopulates it.</summary>
+        private void ResetHistogramOverlay()
+        {
+            if (!_hasHistogramData) return;
+            HasHistogramData = false;
         }
 
         public void RefreshLutOptions()

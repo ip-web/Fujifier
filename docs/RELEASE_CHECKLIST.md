@@ -40,6 +40,28 @@ version comes from `Fujify/Fujify.csproj`; do not bump it on a feature branch.
 - [ ] iOS: the IPA is named `-unsigned` until iOS signing is implemented.
 - [ ] Artifact names match the naming table in `docs/RELEASE_SIGNING.md`.
 
+## Changed screens (manual spot check)
+
+Screens changed by the library-viewer/mobile-settings batch; see
+`docs/LIBRARY_VIEWER_AND_MOBILE_SETTINGS.md`.
+
+- [ ] Camera gallery button opens the Library at the camera capture folder, the
+      newest capture is visible, and Back returns to the camera.
+- [ ] Library viewer: swipe, arrow keys, pinch zoom, double-tap fit/100%, info
+      sheet, delete confirmation, share where supported.
+- [ ] A large capture/catalog folder stays responsive while scrolling (lazy
+      thumbnails, bounded memory).
+- [ ] Mobile Settings: section list, open a section, Back returns to the list,
+      Back again closes Settings, safe area on a notched device.
+- [ ] Film recipe mode on mobile shows a single film panel and a single tone
+      panel.
+- [ ] Dynamic range shows exactly DR100/DR200/DR400 and an old recipe with an
+      intermediate value loads as the nearest step.
+- [ ] About is reachable only from Settings (desktop and mobile), and Back from
+      About returns to Settings.
+- [ ] Camera histogram toggle: overlay visible, preview still smooth, hidden
+      when the GL viewfinder has no managed frames.
+
 ## Apple hardware (not covered by CI)
 
 None of these can run on GitHub-hosted runners; a Mac with a trackpad and an

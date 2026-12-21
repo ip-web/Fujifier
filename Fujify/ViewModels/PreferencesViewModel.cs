@@ -49,7 +49,7 @@ namespace Fujify.ViewModels
         Updates
     }
 
-    public class PreferencesViewModel : ObservableObject, IDisposable
+    public partial class PreferencesViewModel : ObservableObject, IDisposable
     {
         private readonly ISettingsService _settingsService;
         private readonly ILicenseService _licenseService;
@@ -1111,6 +1111,7 @@ namespace Fujify.ViewModels
         public ICommand RefreshDevicesCommand { get; }
         public ICommand DeactivateDeviceCommand { get; }
         public ICommand CheckForUpdatesCommand { get; }
+        public ICommand OpenAboutCommand { get; }
         public ICommand AccountLoginCommand { get; }
         public ICommand ForgotPasswordCommand { get; }
         public ICommand LogoutAccountCommand { get; }
@@ -1160,6 +1161,8 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsLicenseTabSelected));
                     OnPropertyChanged(nameof(IsUpdatesTabSelected));
                     OnPropertyChanged(nameof(CurrentSectionTitle));
+                    OnPropertyChanged(nameof(HeaderTitle));
+                    NotifySectionSelectionChanged();
                 }
             }
         }
@@ -1173,18 +1176,9 @@ namespace Fujify.ViewModels
         public bool IsLicenseTabSelected => SelectedTab == PreferencesTab.License;
         public bool IsUpdatesTabSelected => SelectedTab == PreferencesTab.Updates;
 
-        public string CurrentSectionTitle => SelectedTab switch
-        {
-            PreferencesTab.General => LocalizationManager.Tr("General"),
-            PreferencesTab.Camera => LocalizationManager.Tr("CameraTab"),
-            PreferencesTab.Editor => LocalizationManager.Tr("EditorTab"),
-            PreferencesTab.Performance => LocalizationManager.Tr("Performance"),
-            PreferencesTab.FileHandling => LocalizationManager.Tr("FileHandling"),
-            PreferencesTab.Experimental => LocalizationManager.Tr("ExperimentalFeaturesTitle"),
-            PreferencesTab.License => LocalizationManager.Tr("LicenseAndPlan"),
-            PreferencesTab.Updates => LocalizationManager.Tr("Updates"),
-            _ => LocalizationManager.Tr("Settings")
-        };
+        public string CurrentSectionTitle =>
+            SettingsSections.FirstOrDefault(section => section.Tab == SelectedTab)?.Title
+            ?? LocalizationManager.Tr("Settings");
 
         public void SelectTab(PreferencesTab tab) => SelectedTab = tab;
 
@@ -1742,6 +1736,7 @@ namespace Fujify.ViewModels
                     UpdateRegisteredDevicesCollection();
                 }
                 OnPropertyChanged(nameof(IsPro));
+                NotifySectionLicenseChanged();
                 OnPropertyChanged(nameof(LicenseStatusText));
                 OnPropertyChanged(nameof(LicenseDescriptionText));
                 OnPropertyChanged(nameof(IsWindowsContextMenuEnabled));
@@ -1884,10 +1879,13 @@ namespace Fujify.ViewModels
             SelectExperimentalTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Experimental);
             SelectLicenseTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.License);
             SelectUpdatesTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Updates);
+            InitializeSectionNavigation();
 
             _languageChangedHandler = (s, e) =>
             {
                 OnPropertyChanged(nameof(CurrentSectionTitle));
+                OnPropertyChanged(nameof(HeaderTitle));
+                NotifySectionLocalizationChanged();
                 OnPropertyChanged(nameof(ContextMenuTitle));
                 OnPropertyChanged(nameof(ContextMenuDesc));
                 OnPropertyChanged(nameof(CameraGridModeLabels));
@@ -2209,6 +2207,8 @@ namespace Fujify.ViewModels
                     IsCheckingForUpdate = false;
                 }
             });
+
+            OpenAboutCommand = new AsyncRelayCommand(ExecuteOpenAboutAsync);
 
             UpdateRegisteredDevicesCollection();
             if (_licenseService.IsPro || _licenseService.IsAccountLoggedIn)
@@ -3228,6 +3228,16 @@ namespace Fujify.ViewModels
             {
                 System.Diagnostics.Debug.WriteLine($"[PreferencesViewModel] Failed to display result dialog: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Opens the About view from Settings. Mobile shows the About slide panel over Settings;
+        /// <see cref="MainViewModel"/> restores Settings when About closes.
+        /// </summary>
+        private async Task ExecuteOpenAboutAsync()
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            await dialogService.ShowAboutDialogAsync(OwnerWindow);
         }
     }
 

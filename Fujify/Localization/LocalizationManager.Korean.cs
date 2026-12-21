@@ -476,6 +476,8 @@ namespace Fujify.Localization
             dict["CameraGalleryRefresh"] = "Refresh";
             dict["CameraGalleryClose"] = "Close";
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
+            dict["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.";
+            dict["LibraryScanningFolder"] = "Scanning {0}...";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
             dict["CameraGalleryBackToGrid"] = "그리드로 돌아가기";
@@ -766,6 +768,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "타사 3D .cube LUT(17/33/65 그리드)를 가져옵니다. 가져온 LUT는 필름 시뮬레이션 메뉴와 라이브 카메라에 별도로 표시됩니다.";
             dict["SettingsImportCubeBtn"] = ".cube LUT 가져오기...";
             dict["LanguageMachineReviewPending"] = "기계 번역 - 사람의 검토 대기 중";
+            dict["PhotoViewerOpen"] = "뷰어에서 열기";
+            dict["PhotoViewerTitle"] = "뷰어";
+            dict["PhotoViewerDeleteConfirmTitle"] = "사진을 삭제할까요?";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "사진 {0}장을 삭제할까요?";
+            dict["PhotoViewerDeleteConfirmMessage"] = "이 사진을 삭제할까요? 앱에서 되돌릴 수 없습니다.";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "선택한 사진 {0}장을 삭제할까요? 앱에서 되돌릴 수 없습니다.";
+            dict["PhotoViewerDeleteFailedTitle"] = "삭제 실패";
+            dict["PhotoViewerDeleteFailedMessage"] = "삭제할 수 없습니다: {0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["ko"] = dict;
         }

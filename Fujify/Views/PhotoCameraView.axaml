@@ -350,11 +350,12 @@
                         </StackPanel>
                     </LayoutTransformControl>
 
-                    <!-- Live luma histogram. Its own top-bar row sits inside the HUD padding (which
-                         already carries the safe-area top inset) and below the back / format / action
-                         row, so it never overlaps those controls. It is hidden until the active
-                         viewfinder path has actually produced points; the Android GL viewfinder does
-                         not feed HistLumaPoints. -->
+                    <!-- Live RGB + luma histogram, sampled from the displayed preview at a capped
+                         rate. Its own top-bar row sits inside the HUD padding (which already
+                         carries the safe-area top inset) and below the back / format / action row,
+                         so it never overlaps those controls or the focus/exposure controls. It is
+                         hidden until the active viewfinder path has actually produced points; the
+                         Android GL viewfinder does not feed a managed preview frame. -->
                     <LayoutTransformControl Classes="upright" Grid.Row="1" Grid.ColumnSpan="3"
                                             HorizontalAlignment="Left">
                         <Border IsHitTestVisible="False" Margin="0,8,0,0"
@@ -366,8 +367,16 @@
                                     <Binding Path="HasHistogramData"/>
                                 </MultiBinding>
                             </Border.IsVisible>
-                            <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
-                                     Fill="#40C4B5FD" Stroke="#D0C4B5FD" StrokeThickness="1"/>
+                            <Panel Width="88" Height="28">
+                                <Polygon Points="{Binding HistRedPoints}" Width="88" Height="28"
+                                         Fill="#44FF4D4D" Stroke="#AAFF4D4D" StrokeThickness="1"/>
+                                <Polygon Points="{Binding HistGreenPoints}" Width="88" Height="28"
+                                         Fill="#444DFF79" Stroke="#AA4DFF79" StrokeThickness="1"/>
+                                <Polygon Points="{Binding HistBluePoints}" Width="88" Height="28"
+                                         Fill="#444DA6FF" Stroke="#AA4DA6FF" StrokeThickness="1"/>
+                                <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
+                                         Fill="#28FFFFFF" Stroke="#CCFFFFFF" StrokeThickness="1.1"/>
+                            </Panel>
                         </Border>
                     </LayoutTransformControl>
                 </Grid>

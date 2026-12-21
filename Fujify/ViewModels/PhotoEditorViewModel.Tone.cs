@@ -17,24 +17,44 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-using System;
+using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
 {
     /// <summary>
-    /// S45: the GreyCard continuous Dynamic range shoulder. Fujify keeps
-    /// its DR100/200/400 buttons; GreyCard shows a 100..400 slider. An
-    /// unset value inherits the Fujify step, so a DR200/400 recipe still
-    /// carries over; moving the slider makes the value explicit.
+    /// S5: the one dynamic-range source of truth in the editor. Both DR
+    /// segmented controls (recipe tone and full tone) bind IsDr100/200/400 and
+    /// SetDynamicRangeCommand, which write this property; the old continuous
+    /// GreyCard slider is gone. Writing a step clears the legacy continuous
+    /// override so the enum is the only value left in memory.
     /// </summary>
     public sealed partial class PhotoEditorViewModel
     {
-        public float GreyCardDynamicRange
+        public DynamicRangeChoice DynamicRange
         {
-            get => CurrentEdit.GreyCardDynamicRange ?? CurrentEdit.DynamicRange;
-            set => UpdateEditParam(
-                p => p.GreyCardDynamicRange = Math.Clamp(value, 100f, 400f),
-                nameof(GreyCardDynamicRange));
+            get => CurrentEdit.EffectiveDynamicRange;
+            set
+            {
+                DynamicRangeChoice choice = DynamicRangeChoices.Normalize(value);
+                if (CurrentEdit.DynamicRange == choice &&
+                    CurrentEdit.GreyCardDynamicRange == null)
+                {
+                    return;
+                }
+
+                RecordUndoBeforeMutation(nameof(DynamicRange), discrete: true);
+                CurrentEdit.DynamicRange = choice;
+                CurrentEdit.GreyCardDynamicRange = null;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsDr100));
+                OnPropertyChanged(nameof(IsDr200));
+                OnPropertyChanged(nameof(IsDr400));
+                ScheduleRender();
+            }
         }
+
+        public bool IsDr100 => DynamicRange == DynamicRangeChoice.Dr100;
+        public bool IsDr200 => DynamicRange == DynamicRangeChoice.Dr200;
+        public bool IsDr400 => DynamicRange == DynamicRangeChoice.Dr400;
     }
 }

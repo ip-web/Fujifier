@@ -164,8 +164,21 @@ namespace Fujify.Services.Camera
         {
             buckets = Math.Clamp(buckets, 1, 256);
             var heights = new double[buckets];
+            BucketedHeights(bins256, heights.AsSpan());
+            return heights;
+        }
+
+        /// <summary>
+        /// Allocation-free form: fills <paramref name="heights"/> (at most 256
+        /// buckets) with the same normalized heights so the camera can reuse one
+        /// display buffer for every channel update.
+        /// </summary>
+        public static void BucketedHeights(int[]? bins256, Span<double> heights)
+        {
+            if (heights.Length > 256) heights = heights[..256];
+            heights.Clear();
             int n = bins256 == null ? 0 : Math.Min(256, bins256.Length);
-            if (n <= 0) return heights;
+            if (n <= 0 || heights.IsEmpty) return;
 
             // Ignore the extreme end bins when scaling so a clipped spike does not flatten everything.
             int max = 1;
@@ -176,6 +189,7 @@ namespace Fujify.Services.Camera
                 if (bins256![i] > max) max = bins256[i];
             }
 
+            int buckets = heights.Length;
             for (int b = 0; b < buckets; b++)
             {
                 int start = b * n / buckets;
@@ -186,7 +200,6 @@ namespace Fujify.Services.Camera
                 double avg = sum / (double)Math.Max(1, end - start);
                 heights[b] = Math.Min(1.0, Math.Sqrt(avg / max));
             }
-            return heights;
         }
     }
 

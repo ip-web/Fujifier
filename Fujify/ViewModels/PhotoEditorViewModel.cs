@@ -568,9 +568,10 @@ namespace Fujify.ViewModels
 
             SetDynamicRangeCommand = new RelayCommand<string>(val =>
             {
-                if (int.TryParse(val, out int dr) && dr is 100 or 200 or 400)
+                if (int.TryParse(val, out int dr) &&
+                    Enum.IsDefined(typeof(DynamicRangeChoice), dr))
                 {
-                    DynamicRange = dr;
+                    DynamicRange = (DynamicRangeChoice)dr;
                 }
             });
             SetMonoFilterCommand = new RelayCommand<string>(val =>
@@ -2339,13 +2340,12 @@ namespace Fujify.ViewModels
                     IsSaveRecipePromptOpen = false;
                     OnPropertyChanged(nameof(IsFilmRecipeMode));
                     OnPropertyChanged(nameof(IsFullEditorMode));
-                    OnPropertyChanged(nameof(IsFilmRecipesPanelVisible));
-                    OnPropertyChanged(nameof(IsEditorPresetsPanelVisible));
                     OnPropertyChanged(nameof(HasActiveEditorPreset));
                     OnPropertyChanged(nameof(IsDesktopHistogramVisible));
                     OnPropertyChanged(nameof(VisibleOfficialFilmOptions));
                     OnPropertyChanged(nameof(VisibleFilmOptions));
                     OnPropertyChanged(nameof(SelectedFilmOption));
+                    _sections.OnEditorModeChanged();
                 }
             }
         }
@@ -2622,28 +2622,6 @@ namespace Fujify.ViewModels
             get => CurrentEdit.Contrast;
             set => UpdateEditParam(p => p.Contrast = Math.Clamp(value, -100f, 100f), nameof(Contrast));
         }
-
-        public int DynamicRange
-        {
-            get => CurrentEdit.DynamicRange;
-            set
-            {
-                if (CurrentEdit.DynamicRange != value && value is 100 or 200 or 400)
-                {
-                    RecordUndoBeforeMutation(nameof(DynamicRange), discrete: true);
-                    CurrentEdit.DynamicRange = value;
-                    OnPropertyChanged();
-                    OnPropertyChanged(nameof(IsDr100));
-                    OnPropertyChanged(nameof(IsDr200));
-                    OnPropertyChanged(nameof(IsDr400));
-                    OnPropertyChanged(nameof(GreyCardDynamicRange));
-                    ScheduleRender();
-                }
-            }
-        }
-        public bool IsDr100 => DynamicRange == 100;
-        public bool IsDr200 => DynamicRange == 200;
-        public bool IsDr400 => DynamicRange == 400;
 
         public float Highlights
         {
@@ -3273,7 +3251,7 @@ namespace Fujify.ViewModels
                     {
                         _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
                     }
-                    if (value) NotifyToolModeActivatedForMobile("Crop");
+                    if (value) NotifyToolModeActivatedForMobile(EditorMobileTabs.Crop);
                     else RaiseMobileLayoutProperties();
                     RaiseToolVisibilityProperties();
                     IsFitZoom = true;
@@ -3965,7 +3943,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ExposureEv));
             OnPropertyChanged(nameof(Contrast));
             OnPropertyChanged(nameof(DynamicRange));
-            OnPropertyChanged(nameof(GreyCardDynamicRange));
             OnPropertyChanged(nameof(IsDr100));
             OnPropertyChanged(nameof(IsDr200));
             OnPropertyChanged(nameof(IsDr400));
@@ -5826,7 +5803,7 @@ namespace Fujify.ViewModels
         }
 
         private static string BuildFilmThumbParamsKey(EditorPhotoItem photo, RawEditParameters p) =>
-            $"{photo.FilePath}|{p.WhiteBalance}|{p.TemperatureKelvin:F0}|{p.Tint:F1}|{p.WbShiftRed}|{p.WbShiftBlue}|{p.ExposureEv:F2}|{p.Contrast:F1}|{p.Highlights:F1}|{p.Shadows:F1}|{p.Whites:F1}|{p.Blacks:F1}|{p.DynamicRange}|{p.Saturation:F1}|{p.Vibrance:F1}|{p.ColorChrome}|{p.ColorChromeBlue}|{p.MonoFilter}|{p.LutStrength:F0}|{p.LensCorrectionMode}|{p.LensProfileModel}|{p.LensManualDistortion:F0}|{p.LensManualVignette:F0}|{p.HasAnyCurveModifications}";
+            $"{photo.FilePath}|{p.WhiteBalance}|{p.TemperatureKelvin:F0}|{p.Tint:F1}|{p.WbShiftRed}|{p.WbShiftBlue}|{p.ExposureEv:F2}|{p.Contrast:F1}|{p.Highlights:F1}|{p.Shadows:F1}|{p.Whites:F1}|{p.Blacks:F1}|{(int)p.EffectiveDynamicRange}|{p.Saturation:F1}|{p.Vibrance:F1}|{p.ColorChrome}|{p.ColorChromeBlue}|{p.MonoFilter}|{p.LutStrength:F0}|{p.LensCorrectionMode}|{p.LensProfileModel}|{p.LensManualDistortion:F0}|{p.LensManualVignette:F0}|{p.HasAnyCurveModifications}";
 
         private void ScheduleFilmThumbnailsRefresh(bool skipDebounce)
         {

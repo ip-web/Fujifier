@@ -32,36 +32,32 @@ using Fujify.ViewModels;
 namespace Fujify.Views
 {
     /// <summary>
-    /// Code-behind for the camera gallery. Owns the mobile safe-area chrome margins, the
-    /// full-screen viewer's pointer gestures (pinch / pan / double-tap / horizontal swipe) and
-    /// applies the zoom state exposed by <see cref="CameraGalleryViewModel"/> as a render transform.
+    /// Code-behind for the shared full-screen photo viewer. Owns the pointer gestures
+    /// (pinch / pan / double-tap / horizontal swipe), feeds pinch through
+    /// <see cref="ViewportPinchSession"/> via <see cref="PhotoViewerZoomState"/>, and applies
+    /// the resulting zoom state as a render transform. Also owns the page-slide animation and
+    /// the mobile safe-area margins of the floating chrome.
     /// </summary>
-    public partial class CameraGalleryView : UserControl
+    public partial class PhotoViewerView : UserControl
     {
         private const double SwipeDistance = 60.0;
-        private const double TapMovementTolerance = 24.0;
         private const double DoubleTapIntervalMs = 320.0;
         private const double DoubleTapDistance = 30.0;
         private const double ViewerSlideDurationMs = 200.0;
-        private const double LongPressDurationMs = 480.0;
 
         private readonly Dictionary<int, Point> _activePointers = new();
         private readonly ScaleTransform _viewerScale = new();
         private readonly TranslateTransform _viewerTranslate = new();
         private readonly TranslateTransform _viewerSlideTranslate = new();
 
-        private Grid? _headerRow;
-        private Border? _gallerySelectionBar;
-        private StackPanel? _contentStack;
         private Border? _viewerTopChrome;
         private Border? _viewerBottomChrome;
         private Border? _viewerInfoSheet;
         private Border? _viewerSurface;
         private Grid? _viewerContentGrid;
         private Grid? _viewerSlideLayer;
-        private ItemsRepeater? _galleryItemsControl;
 
-        private CameraGalleryViewModel? _attachedVm;
+        private PhotoViewerViewModel? _attachedVm;
         private TransformGroup? _viewerTransform;
 
         private bool _hasSafeAreaInsets;
@@ -78,26 +74,16 @@ namespace Fujify.Views
         private DateTime _viewerSlideStartedUtc;
         private double _viewerSlideStartX;
 
-        private DispatcherTimer? _longPressTimer;
-        private CameraGalleryItemViewModel? _longPressItem;
-        private int _longPressPointerId;
-        private Point _longPressStartPoint;
-        private CameraGalleryItemViewModel? _suppressClickItem;
-
-        public CameraGalleryView()
+        public PhotoViewerView()
         {
             InitializeComponent();
 
-            _headerRow = this.FindControl<Grid>("GalleryHeaderRow");
-            _gallerySelectionBar = this.FindControl<Border>("GallerySelectionBar");
-            _contentStack = this.FindControl<StackPanel>("GalleryContentStack");
             _viewerTopChrome = this.FindControl<Border>("ViewerTopChrome");
             _viewerBottomChrome = this.FindControl<Border>("ViewerBottomChrome");
             _viewerInfoSheet = this.FindControl<Border>("ViewerInfoSheet");
             _viewerSurface = this.FindControl<Border>("ViewerSurface");
             _viewerContentGrid = this.FindControl<Grid>("ViewerContentGrid");
             _viewerSlideLayer = this.FindControl<Grid>("ViewerSlideLayer");
-            _galleryItemsControl = this.FindControl<ItemsRepeater>("GalleryItemsControl");
 
             if (_viewerSlideLayer != null)
             {
@@ -105,10 +91,13 @@ namespace Fujify.Views
             }
 
             AttachViewerGestures();
-            AttachGalleryGestures();
             AddHandler(InputElement.KeyDownEvent, OnViewerKeyDown,
                 RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
-            SizeChanged += (_, _) => ApplyViewerTransform();
+            SizeChanged += (_, _) =>
+            {
+                UpdateMetrics();
+                ApplyViewerTransform();
+            };
         }
 
         protected override void OnDataContextChanged(EventArgs e)
@@ -117,79 +106,142 @@ namespace Fujify.Views
 
             if (_attachedVm != null)
             {
-                _attachedVm.PropertyChanged -= OnGalleryPropertyChanged;
+                _attachedVm.PropertyChanged -= OnViewerPropertyChanged;
             }
 
-            _attachedVm = DataContext as CameraGalleryViewModel;
+            _attachedVm = DataContext as PhotoViewerViewModel;
             if (_attachedVm != null)
             {
-                _attachedVm.PropertyChanged += OnGalleryPropertyChanged;
+                _attachedVm.PropertyChanged += OnViewerPropertyChanged;
             }
 
             _activePointers.Clear();
             _viewerGesture.Reset();
             CancelViewerSlide();
-            CancelLongPress();
-            _suppressClickItem = null;
+            UpdateMetrics();
             ApplyViewerTransform();
+        }
+
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            if (_attachedVm != null)
+            {
+                _attachedVm.PropertyChanged -= OnViewerPropertyChanged;
+                _attachedVm.PropertyChanged += OnViewerPropertyChanged;
+            }
+
+            if (_attachedVm?.IsOpen == true && !_attachedVm.HasPreview)
+            {
+                // A previous detach released the preview; reload it for the reattached view.
+                _attachedVm.ReloadPreview();
+            }
         }
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnDetachedFromVisualTree(e);
+            if (_attachedVm != null)
+            {
+                _attachedVm.PropertyChanged -= OnViewerPropertyChanged;
+                _attachedVm.Zoom.EndPinch();
+                _attachedVm.ReleasePreview();
+            }
+
             _activePointers.Clear();
             _viewerGesture.Reset();
             CancelViewerSlide();
-            CancelLongPress();
         }
 
-        private void OnGalleryPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        private void OnViewerPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(CameraGalleryViewModel.SelectedItem))
+            if (e.PropertyName == nameof(PhotoViewerViewModel.CurrentItem)
+                || e.PropertyName == nameof(PhotoViewerViewModel.IsOpen)
+                || e.PropertyName == nameof(PhotoViewerViewModel.PreviewBitmap))
             {
                 _activePointers.Clear();
                 _viewerGesture.Reset();
                 CancelViewerSlide();
+                UpdateMetrics();
                 ApplyViewerTransform();
             }
-            else if (e.PropertyName == nameof(CameraGalleryViewModel.IsDetailOpen))
-            {
-                if (_attachedVm?.IsDetailOpen == true)
-                {
-                    ApplyViewerTransform();
-                }
-                else
-                {
-                    CancelViewerSlide();
-                }
-            }
-            else if (e.PropertyName == nameof(CameraGalleryViewModel.ViewerTransitionVersion))
+            else if (e.PropertyName == nameof(PhotoViewerViewModel.TransitionVersion))
             {
                 StartViewerSlide();
             }
-            else if (e.PropertyName == nameof(CameraGalleryViewModel.IsSelectionMode)
-                && _attachedVm?.IsSelectionMode == true)
+
+            if (e.PropertyName == nameof(PhotoViewerViewModel.IsOpen) && _attachedVm?.IsOpen == true)
             {
-                CancelLongPress();
+                // Focus the viewer so Left/PageUp/Right/PageDown reach its key handler even
+                // though the grid tile that opened it keeps focus otherwise. Posted as well so
+                // a closing context menu cannot restore focus to the grid afterwards.
+                Focus();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_attachedVm?.IsOpen == true)
+                    {
+                        Focus();
+                    }
+                }, DispatcherPriority.Input);
             }
         }
 
         /// <summary>
-        /// Starts the one-shot page slide (new picture enters from the right for Next, from the
-        /// left for Previous). RTL is not involved; the transform animates only the slide layer
-        /// above the zoom/pan layer, so pinch/pan stays on the image content and the thumbnail or
-        /// preview bitmap already present is what slides in while the preview decodes.
+        /// Applies the status/navigation-bar insets received from the hosting view to the
+        /// floating chrome. Both orientations share the same margins, so a rotation only needs
+        /// the head to send the new inset values.
         /// </summary>
-        private void StartViewerSlide()
+        public void ApplyMobileSafeArea(double leftInset, double topInset, double rightInset, double bottomInset)
         {
-            CancelViewerSlide();
-            if (_attachedVm == null || !_attachedVm.IsDetailOpen || _viewerSlideLayer == null)
+            _safeAreaLeft = Math.Max(0, leftInset);
+            _safeAreaTop = Math.Max(0, topInset);
+            _safeAreaRight = Math.Max(0, rightInset);
+            _safeAreaBottom = Math.Max(0, bottomInset);
+            _hasSafeAreaInsets = true;
+            ApplyLayoutInsets();
+        }
+
+        private void ApplyLayoutInsets()
+        {
+            if (!_hasSafeAreaInsets)
             {
                 return;
             }
 
-            var direction = _attachedVm.ViewerTransitionDirection;
-            if (direction == CameraGalleryTransitionDirection.None)
+            if (_viewerTopChrome != null)
+            {
+                _viewerTopChrome.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop, 12 + _safeAreaRight, 0);
+            }
+
+            if (_viewerBottomChrome != null)
+            {
+                _viewerBottomChrome.Margin = new Thickness(12 + _safeAreaLeft, 8, 12 + _safeAreaRight, 12 + _safeAreaBottom);
+            }
+
+            if (_viewerInfoSheet != null)
+            {
+                _viewerInfoSheet.Margin = new Thickness(12 + _safeAreaLeft, 0, 12 + _safeAreaRight, 12 + _safeAreaBottom);
+            }
+
+            ApplyViewerTransform();
+        }
+
+        /// <summary>
+        /// Starts the one-shot page slide (the new picture enters from the right for Next, from
+        /// the left for Previous). The transform animates only the slide layer above the
+        /// zoom/pan layer, so the thumbnail or preview already present is what slides in while
+        /// the preview decodes.
+        /// </summary>
+        private void StartViewerSlide()
+        {
+            CancelViewerSlide();
+            if (_attachedVm == null || !_attachedVm.IsOpen || _viewerSlideLayer == null)
+            {
+                return;
+            }
+
+            var direction = _attachedVm.TransitionDirection;
+            if (direction == PhotoViewerTransitionDirection.None)
             {
                 return;
             }
@@ -200,7 +252,7 @@ namespace Fujify.Views
                 return;
             }
 
-            _viewerSlideStartX = direction == CameraGalleryTransitionDirection.Next ? width : -width;
+            _viewerSlideStartX = direction == PhotoViewerTransitionDirection.Next ? width : -width;
             _viewerSlideStartedUtc = DateTime.UtcNow;
             _viewerSlideTranslate.X = _viewerSlideStartX;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -242,61 +294,6 @@ namespace Fujify.Views
             _viewerSlideTranslate.X = 0;
         }
 
-        /// <summary>
-        /// Applies the status/navigation-bar insets received from <c>MainView</c> to the gallery
-        /// title row, grid and viewer chrome. Both orientations share the same margins, so a
-        /// rotation only needs the head to send the new inset values.
-        /// </summary>
-        public void ApplyMobileSafeArea(double leftInset, double topInset, double rightInset, double bottomInset)
-        {
-            _safeAreaLeft = Math.Max(0, leftInset);
-            _safeAreaTop = Math.Max(0, topInset);
-            _safeAreaRight = Math.Max(0, rightInset);
-            _safeAreaBottom = Math.Max(0, bottomInset);
-            _hasSafeAreaInsets = true;
-            ApplyLayoutInsets();
-        }
-
-        private void ApplyLayoutInsets()
-        {
-            if (!_hasSafeAreaInsets)
-            {
-                return;
-            }
-
-            if (_headerRow != null)
-            {
-                _headerRow.Margin = new Thickness(12 + _safeAreaLeft, 14 + _safeAreaTop, 12 + _safeAreaRight, 8);
-            }
-
-            if (_gallerySelectionBar != null)
-            {
-                _gallerySelectionBar.Margin = new Thickness(12 + _safeAreaLeft, 14 + _safeAreaTop, 12 + _safeAreaRight, 8);
-            }
-
-            if (_contentStack != null)
-            {
-                _contentStack.Margin = new Thickness(10 + _safeAreaLeft, 4, 10 + _safeAreaRight, 28 + _safeAreaBottom);
-            }
-
-            if (_viewerTopChrome != null)
-            {
-                _viewerTopChrome.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop, 12 + _safeAreaRight, 0);
-            }
-
-            if (_viewerBottomChrome != null)
-            {
-                _viewerBottomChrome.Margin = new Thickness(12 + _safeAreaLeft, 8, 12 + _safeAreaRight, 12 + _safeAreaBottom);
-            }
-
-            if (_viewerInfoSheet != null)
-            {
-                _viewerInfoSheet.Margin = new Thickness(12 + _safeAreaLeft, 0, 12 + _safeAreaRight, 12 + _safeAreaBottom);
-            }
-
-            ApplyViewerTransform();
-        }
-
         private void AttachViewerGestures()
         {
             if (_viewerSurface == null)
@@ -314,163 +311,12 @@ namespace Fujify.Views
                 RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
         }
 
-        private void AttachGalleryGestures()
-        {
-            if (_galleryItemsControl == null)
-            {
-                return;
-            }
-
-            _galleryItemsControl.AddHandler(InputElement.PointerPressedEvent, OnGalleryPointerPressed,
-                RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
-            _galleryItemsControl.AddHandler(InputElement.PointerMovedEvent, OnGalleryPointerMoved,
-                RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
-            _galleryItemsControl.AddHandler(InputElement.PointerReleasedEvent, OnGalleryPointerReleased,
-                RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
-            _galleryItemsControl.AddHandler(InputElement.PointerCaptureLostEvent, OnGalleryPointerCaptureLost,
-                RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
-        }
-
         private void OnViewerKeyDown(object? sender, KeyEventArgs e)
         {
             if (_attachedVm?.HandleViewerKey(e.Key) == true)
             {
                 e.Handled = true;
             }
-        }
-
-        /// <summary>
-        /// Long-press starts multi-select on a grid tile. The timer is cancelled by movement past
-        /// the tap tolerance, an early release, capture loss or leaving the gallery.
-        /// </summary>
-        private void OnGalleryPointerPressed(object? sender, PointerPressedEventArgs e)
-        {
-            if (_galleryItemsControl == null || _attachedVm == null)
-            {
-                return;
-            }
-
-            var point = e.GetCurrentPoint(_galleryItemsControl);
-            if (!point.Properties.IsLeftButtonPressed)
-            {
-                return;
-            }
-
-            var button = FindGalleryTileButton(e.Source);
-            if (button?.DataContext is not CameraGalleryItemViewModel item)
-            {
-                return;
-            }
-
-            CancelLongPress();
-            _suppressClickItem = null;
-
-            if (_attachedVm.IsSelectionMode)
-            {
-                return;
-            }
-
-            _longPressItem = item;
-            _longPressPointerId = e.Pointer.Id;
-            _longPressStartPoint = e.GetPosition(_galleryItemsControl);
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(LongPressDurationMs) };
-            _longPressTimer = timer;
-            timer.Tick += OnLongPressTick;
-            timer.Start();
-        }
-
-        private void OnGalleryPointerMoved(object? sender, PointerEventArgs e)
-        {
-            if (_longPressTimer == null || _galleryItemsControl == null || e.Pointer.Id != _longPressPointerId)
-            {
-                return;
-            }
-
-            var point = e.GetPosition(_galleryItemsControl);
-            double dx = point.X - _longPressStartPoint.X;
-            double dy = point.Y - _longPressStartPoint.Y;
-            if (Math.Sqrt(dx * dx + dy * dy) > TapMovementTolerance)
-            {
-                CancelLongPress();
-            }
-        }
-
-        private void OnGalleryPointerReleased(object? sender, PointerReleasedEventArgs e)
-        {
-            if (e.Pointer.Id == _longPressPointerId)
-            {
-                CancelLongPress();
-            }
-        }
-
-        private void OnGalleryPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
-        {
-            if (e.Pointer.Id == _longPressPointerId)
-            {
-                CancelLongPress();
-            }
-        }
-
-        private void OnLongPressTick(object? sender, EventArgs e)
-        {
-            if (!ReferenceEquals(sender, _longPressTimer))
-            {
-                return;
-            }
-
-            var item = _longPressItem;
-            CancelLongPress();
-            if (item == null || _attachedVm == null)
-            {
-                return;
-            }
-
-            // The release after this hold still raises Button.Click; suppress that one click so
-            // the long-press does not immediately toggle the item back off.
-            _suppressClickItem = item;
-            _attachedVm.EnterSelectionModeCommand.Execute(item);
-        }
-
-        private void CancelLongPress()
-        {
-            var timer = _longPressTimer;
-            _longPressTimer = null;
-            if (timer != null)
-            {
-                timer.Tick -= OnLongPressTick;
-                timer.Stop();
-            }
-
-            _longPressItem = null;
-            _longPressPointerId = -1;
-        }
-
-        private void OnGalleryTileClick(object? sender, RoutedEventArgs e)
-        {
-            if (_attachedVm == null || sender is not Button { DataContext: CameraGalleryItemViewModel item })
-            {
-                return;
-            }
-
-            if (ReferenceEquals(_suppressClickItem, item))
-            {
-                _suppressClickItem = null;
-                e.Handled = true;
-                return;
-            }
-
-            // The view model decides: tap opens the viewer normally, or toggles choice in selection mode.
-            _attachedVm.SelectCommand.Execute(item);
-        }
-
-        private static Button? FindGalleryTileButton(object? source)
-        {
-            if (source is Button button)
-            {
-                return button;
-            }
-
-            return source is Visual visual ? visual.FindAncestorOfType<Button>() : null;
         }
 
         private void OnViewerPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -486,7 +332,11 @@ namespace Fujify.Views
 
             if (_activePointers.Count >= 2)
             {
-                _viewerGesture.OnPinchStarted(ComputePointerDistance(), _attachedVm.ViewerZoom.Zoom);
+                double distance = ComputePointerDistance();
+                _viewerGesture.OnPinchStarted(distance, _attachedVm.Zoom.Zoom);
+                _attachedVm.Zoom.BeginPinch(
+                    _viewerSurface.Bounds.Width, _viewerSurface.Bounds.Height,
+                    GetImageWidth(), GetImageHeight());
                 e.Handled = true;
             }
         }
@@ -503,17 +353,18 @@ namespace Fujify.Views
             double deltaY = point.Y - _viewerGesture.LastMovePoint.Y;
             _activePointers[e.Pointer.Id] = point;
 
-            if (_viewerGesture.IsPinching && _activePointers.Count >= 2 && _viewerGesture.PinchStartDistance >= 10.0)
+            if (_viewerGesture.IsPinching && _activePointers.Count >= 2
+                && _viewerGesture.PinchStartDistance >= 10.0 && _attachedVm.Zoom.HasMetrics)
             {
                 double distance = ComputePointerDistance();
                 if (distance > 4.0)
                 {
-                    double targetZoom = _viewerGesture.PinchStartZoom * (distance / _viewerGesture.PinchStartDistance);
-                    var (viewportWidth, viewportHeight, contentWidth, contentHeight) = GetViewerMetrics();
                     var midpoint = ComputePointerMidpoint();
-                    _attachedVm.ViewerZoom.ApplyZoom(targetZoom, viewportWidth, viewportHeight,
-                        contentWidth, contentHeight, midpoint.X, midpoint.Y);
-                    ApplyViewerTransform();
+                    double cumulativeScale = distance / _viewerGesture.PinchStartDistance;
+                    if (_attachedVm.Zoom.ApplyPinch(cumulativeScale, midpoint.X, midpoint.Y))
+                    {
+                        ApplyViewerTransform();
+                    }
                     e.Handled = true;
                 }
 
@@ -521,10 +372,9 @@ namespace Fujify.Views
                 return;
             }
 
-            if (_activePointers.Count == 1 && _attachedVm.ViewerZoom.IsZoomed)
+            if (_activePointers.Count == 1 && _attachedVm.Zoom.IsZoomed)
             {
-                var (viewportWidth, viewportHeight, contentWidth, contentHeight) = GetViewerMetrics();
-                _attachedVm.ViewerZoom.PanBy(deltaX, deltaY, viewportWidth, viewportHeight, contentWidth, contentHeight);
+                _attachedVm.Zoom.PanBy(deltaX, deltaY);
                 ApplyViewerTransform();
                 e.Handled = true;
             }
@@ -534,19 +384,20 @@ namespace Fujify.Views
 
         private void OnViewerPointerReleased(object? sender, PointerReleasedEventArgs e)
         {
-            if (!_activePointers.ContainsKey(e.Pointer.Id))
+            if (!_activePointers.ContainsKey(e.Pointer.Id) || _viewerSurface == null)
             {
                 return;
             }
 
             bool wasOnlyPointer = _activePointers.Count == 1;
-            var point = e.GetPosition(_viewerSurface!);
+            var point = e.GetPosition(_viewerSurface);
             _activePointers.Remove(e.Pointer.Id);
 
             if (_viewerGesture.IsPinching)
             {
                 if (_activePointers.Count < 2)
                 {
+                    _attachedVm?.Zoom.EndPinch();
                     _viewerGesture.OnPinchEnded(GetSingleRemainingPointer());
                 }
 
@@ -571,7 +422,10 @@ namespace Fujify.Views
 
                 if (sinceLast <= DoubleTapIntervalMs && nearLast)
                 {
-                    ToggleDoubleTapZoom(point);
+                    if (_attachedVm.Zoom.ToggleDoubleTap(point.X, point.Y))
+                    {
+                        ApplyViewerTransform();
+                    }
                     _lastTapTime = default;
                     e.Handled = true;
                     return;
@@ -581,7 +435,7 @@ namespace Fujify.Views
                 _lastTapPoint = point;
             }
 
-            bool zoomed = _attachedVm.ViewerZoom.IsZoomed;
+            bool zoomed = _attachedVm.Zoom.IsZoomed;
             if (!zoomed && Math.Abs(totalX) >= SwipeDistance && Math.Abs(totalX) > Math.Abs(totalY) * 1.2)
             {
                 if (totalX < 0)
@@ -615,21 +469,45 @@ namespace Fujify.Views
             _activePointers.Remove(e.Pointer.Id);
             if (_viewerGesture.IsPinching && _activePointers.Count < 2)
             {
+                _attachedVm?.Zoom.EndPinch();
                 _viewerGesture.OnPinchEnded(GetSingleRemainingPointer());
             }
         }
 
-        private void ToggleDoubleTapZoom(Point tapPoint)
+        /// <summary>
+        /// Latches the viewport and image size into the zoom state. The rendered Image already
+        /// fits the bitmap (Uniform), so the transform applies the relative scale from fit.
+        /// </summary>
+        private void UpdateMetrics()
         {
-            if (_attachedVm == null)
+            if (_attachedVm == null || _viewerSurface == null)
             {
                 return;
             }
 
-            var (viewportWidth, viewportHeight, contentWidth, contentHeight) = GetViewerMetrics();
-            _attachedVm.ViewerZoom.ToggleDoubleTap(viewportWidth, viewportHeight,
-                contentWidth, contentHeight, tapPoint.X, tapPoint.Y);
-            ApplyViewerTransform();
+            _attachedVm.Zoom.SetMetrics(
+                _viewerSurface.Bounds.Width,
+                _viewerSurface.Bounds.Height,
+                GetImageWidth(),
+                GetImageHeight());
+        }
+
+        private int GetImageWidth()
+        {
+            var size = GetImagePixelSize();
+            return size.Width > 0 ? size.Width : Math.Max(1, (int)Math.Round(_viewerSurface?.Bounds.Width ?? 0));
+        }
+
+        private int GetImageHeight()
+        {
+            var size = GetImagePixelSize();
+            return size.Height > 0 ? size.Height : Math.Max(1, (int)Math.Round(_viewerSurface?.Bounds.Height ?? 0));
+        }
+
+        private PixelSize GetImagePixelSize()
+        {
+            var bitmap = _attachedVm?.PreviewBitmap ?? _attachedVm?.CurrentItem?.Thumbnail;
+            return bitmap?.PixelSize ?? default;
         }
 
         /// <summary>Bakes the current zoom/pan into the image container's render transform.</summary>
@@ -656,40 +534,12 @@ namespace Fujify.Views
                 _viewerContentGrid.RenderTransform = _viewerTransform;
             }
 
-            var zoom = _attachedVm.ViewerZoom;
-            _viewerScale.ScaleX = zoom.Zoom;
-            _viewerScale.ScaleY = zoom.Zoom;
+            var zoom = _attachedVm.Zoom;
+            double relativeScale = zoom.FitZoom > 0 ? zoom.Zoom / zoom.FitZoom : 1.0;
+            _viewerScale.ScaleX = relativeScale;
+            _viewerScale.ScaleY = relativeScale;
             _viewerTranslate.X = zoom.PanX;
             _viewerTranslate.Y = zoom.PanY;
-        }
-
-        /// <summary>
-        /// Viewport size plus the image size fitted with Uniform stretch at 1x. Pan bounds use
-        /// the fitted content so a letterboxed photo cannot be dragged into the black bars.
-        /// </summary>
-        private (double ViewportWidth, double ViewportHeight, double ContentWidth, double ContentHeight) GetViewerMetrics()
-        {
-            double viewportWidth = _viewerSurface?.Bounds.Width ?? 0;
-            double viewportHeight = _viewerSurface?.Bounds.Height ?? 0;
-            double contentWidth = viewportWidth;
-            double contentHeight = viewportHeight;
-
-            var bitmap = _attachedVm?.PreviewBitmap ?? _attachedVm?.SelectedItem?.Thumbnail;
-            if (bitmap == null || viewportWidth <= 0 || viewportHeight <= 0)
-            {
-                return (viewportWidth, viewportHeight, contentWidth, contentHeight);
-            }
-
-            var pixelSize = bitmap.PixelSize;
-            if (pixelSize.Width <= 0 || pixelSize.Height <= 0)
-            {
-                return (viewportWidth, viewportHeight, contentWidth, contentHeight);
-            }
-
-            double scale = Math.Min(viewportWidth / pixelSize.Width, viewportHeight / pixelSize.Height);
-            contentWidth = pixelSize.Width * scale;
-            contentHeight = pixelSize.Height * scale;
-            return (viewportWidth, viewportHeight, contentWidth, contentHeight);
         }
 
         private double ComputePointerDistance()

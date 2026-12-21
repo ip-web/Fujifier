@@ -46,7 +46,7 @@ The UI dynamically transitions between screen form factors:
 - **Adheres to Material 3 & Apple HIG**:
   - Touch targets minimum 44–48dp for all buttons and list items.
   - Tonal card backgrounds with 12–16dp rounded corners.
-  - **Quick Header**: Brand title, camera target selector pill (`📷 Fujifilm X-T5 ▾`), Preferences, and About buttons.
+  - **Quick Header**: Brand title, camera target selector pill (`📷 Fujifilm X-T5 ▾`), and Preferences. About lives in Settings.
   - **Action Toolbar**: Large `+ Photos`, `+ Folder`, and `Clear` buttons.
   - **Touch Card List**:
     - High-density 60x60 thumbnail preview.
@@ -83,8 +83,11 @@ Fujify solves this transparently through `IDialogService` and `MainViewModel`:
    - Handles:
      - **Camera Profile Picker**: Quick selection of Fujifilm camera model.
      - **File Conflict**: Skip, Keep Both (unique name), Overwrite, Apply to All.
-     - **Preferences**: Concurrency threads, raw embedding, dark mode.
-     - **About**: Version, credits, GPL v3 license.
+     - **Preferences**: A section list (shared with the desktop sidebar) that
+       opens one section detail at a time: concurrency threads, raw embedding,
+       dark mode, camera defaults, license, updates.
+     - **About**: Opened from the Updates section in Settings: version, credits,
+       GPL v3 license.
      - **Alert Messages**: Status notifications.
 
 ---

@@ -209,7 +209,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void ContinuousDynamicRangeInheritsAndRoundTrips()
+        public void DiscreteDynamicRangeMigratesAndRoundTrips()
         {
             static JsonElement Tone(string json)
             {
@@ -221,32 +221,59 @@ namespace Fujify.Tests
             Assert.False(Tone(GreyCardEditMapper.ToJson(new RawEditParameters()))
                 .TryGetProperty("dynamic_range", out _));
 
-            // Fujify's step is inherited by GreyCard until the slider moves.
+            // DR200/DR400 write exactly the numbers the old slider wrote.
             Assert.Equal(200f, Tone(GreyCardEditMapper.ToJson(
-                new RawEditParameters { DynamicRange = 200 }))
+                new RawEditParameters { DynamicRange = DynamicRangeChoice.Dr200 }))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+            Assert.Equal(400f, Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { DynamicRange = DynamicRangeChoice.Dr400 }))
                 .GetProperty("dynamic_range").GetSingle(), 3);
 
-            var moved = new RawEditParameters
-            {
-                DynamicRange = 400,
-                GreyCardDynamicRange = 137f
-            };
-            Assert.Equal(137f, Tone(GreyCardEditMapper.ToJson(moved))
+            // The legacy continuous values fold into the nearest step, ties
+            // rounded down: 137 -> DR100 (omitted), 250/300 -> DR200, 999 -> DR400.
+            Assert.Equal(DynamicRangeChoice.Dr100, new RawEditParameters
+                { GreyCardDynamicRange = 137f }.EffectiveDynamicRange);
+            Assert.False(Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardDynamicRange = 137f }))
+                .TryGetProperty("dynamic_range", out _));
+            Assert.Equal(200f, Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardDynamicRange = 250f }))
                 .GetProperty("dynamic_range").GetSingle(), 3);
-            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(moved));
-            Assert.NotNull(back);
-            Assert.Equal(137f, back!.Edit.GreyCardDynamicRange!.Value, 3);
+            Assert.Equal(200f, Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardDynamicRange = 300f }))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+            Assert.Equal(400f, Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardDynamicRange = 999f }))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+            // 150 is the DR100/DR200 midpoint: the tie goes to the lower step.
+            Assert.Equal(DynamicRangeChoice.Dr100, new RawEditParameters
+                { GreyCardDynamicRange = 150f }.EffectiveDynamicRange);
 
-            // An explicit 100 is off and overrides the inherited DR400 step.
+            // An explicit 100 overrides an inherited DR400 step and is omitted.
             var off = new RawEditParameters
             {
-                DynamicRange = 400,
+                DynamicRange = DynamicRangeChoice.Dr400,
                 GreyCardDynamicRange = 100f
             };
             Assert.False(Tone(GreyCardEditMapper.ToJson(off))
                 .TryGetProperty("dynamic_range", out _));
-            var offBack = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(off));
-            Assert.Null(offBack!.Edit.GreyCardDynamicRange);
+
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(
+                new RawEditParameters { DynamicRange = DynamicRangeChoice.Dr200 }));
+            Assert.NotNull(back);
+            Assert.Equal(DynamicRangeChoice.Dr200, back!.Edit.DynamicRange);
+            Assert.Null(back.Edit.GreyCardDynamicRange);
+
+            // Exact parity, not a tolerance: the legacy slider at 200 and the
+            // discrete DR200 emit byte-identical engine JSON.
+            Assert.Equal(
+                GreyCardEditMapper.ToJson(
+                    new RawEditParameters { DynamicRange = DynamicRangeChoice.Dr200 }),
+                GreyCardEditMapper.ToJson(new RawEditParameters
+                {
+                    DynamicRange = DynamicRangeChoice.Dr400,
+                    GreyCardDynamicRange = 200f
+                }));
         }
 
         [Fact]
@@ -1731,8 +1758,7 @@ namespace Fujify.Tests
                 GreyCardSharpenThreshold = 4f,
                 GreyCardNoiseEnabled = true,
                 GreyCardNoiseStrength = 2f,
-                DynamicRange = 400,
-                GreyCardDynamicRange = 137f,
+                DynamicRange = DynamicRangeChoice.Dr400,
                 ColorChrome = EffectStrength.Strong,
                 ColorChromeBlue = EffectStrength.Weak,
                 LensCorrectionMode = LensCorrectionMode.Manual,

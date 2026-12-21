@@ -354,6 +354,14 @@
                                         <!-- Normal Header -->
                                         <Grid IsVisible="{Binding !IsMultiSelectMode}" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center" HorizontalAlignment="Stretch">
                                             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                <Button Command="{Binding Library.ExitScopeCommand}"
+                                                        IsVisible="{Binding Library.IsScopedView}"
+                                                        Classes="obsidian-icon" Width="30" Height="30" CornerRadius="15"
+                                                        AutomationProperties.Name="{loc:Loc Close}"
+                                                        ToolTip.Tip="{loc:Loc Close}">
+                                                    <PathIcon Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"
+                                                              Width="14" Height="14" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                </Button>
                                                 <Border Width="30" Height="30" CornerRadius="10"
                                                         Background="{DynamicResource AppAccentSoftBrush}"
                                                         BorderBrush="{DynamicResource AppBorderGlassBrush}" BorderThickness="1"
@@ -378,15 +386,15 @@
 
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" HorizontalAlignment="Right">
                                                 <Button Command="{Binding Library.AddFolderCommand}"
-                                                        IsVisible="{Binding ShowPhoneLibraryScreen}"
+                                                        IsVisible="{Binding ShowPhoneLibraryAddFolder}"
                                                         Classes="obsidian-primary" Height="34" Padding="13,0"
                                                         FontSize="11.5" Content="+ Folder"
                                                         ToolTip.Tip="Add folder to Library catalog"/>
 
-                                                <Button Command="{Binding Library.RefreshLibraryCommand}" AutomationProperties.Name="Refresh catalog folders"
+                                                <Button Command="{Binding Library.RefreshLibraryCommand}" AutomationProperties.Name="{Binding Library.RefreshToolTip}"
                                                         IsVisible="{Binding ShowPhoneLibraryScreen}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
-                                                        ToolTip.Tip="Refresh catalog folders">
+                                                        ToolTip.Tip="{Binding Library.RefreshToolTip}">
                                                     <PathIcon Data="M 21 12 a 9 9 0 1 1 -2.64 -6.36 L 21 8 M 21 3 v 5 h -5"
                                                               Width="14" Height="14" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                                 </Button>
@@ -396,13 +404,6 @@
                                                         Classes="obsidian-chip" Height="34" Padding="12,0"
                                                         Content="{loc:Loc Clear}" FontSize="11.5"
                                                         ToolTip.Tip="{loc:Loc TooltipClearQueue}"/>
-
-                                                <Button Command="{Binding OpenAboutCommand}" AutomationProperties.Name="{loc:Loc About}"
-                                                        Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
-                                                        ToolTip.Tip="{loc:Loc About}">
-                                                    <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
-                                                              Width="15" Height="15" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                                </Button>
 
                                                 <Button Command="{Binding OpenPreferencesCommand}" AutomationProperties.Name="{loc:Loc Settings}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
@@ -700,17 +701,8 @@
                                         </Button>
                                     </Grid>
 
-                                    <!-- Right Actions: About Button + Preferences Button + Fold Down Button -->
+                                    <!-- Right Actions: Preferences Button + Fold Down Button -->
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <!-- About Button -->
-                                        <Button Command="{Binding OpenAboutCommand}" AutomationProperties.Name="{loc:Loc About}"
-                                                Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
-                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                                ToolTip.Tip="{loc:Loc About}">
-                                            <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
-                                                      Width="14" Height="14" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                        </Button>
-
                                         <!-- Preferences Cog Button -->
                                         <Button Command="{Binding OpenPreferencesCommand}" AutomationProperties.Name="{loc:Loc Settings}"
                                                 Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
@@ -1094,7 +1086,7 @@
                         <Border Grid.Column="0" Background="Transparent"
                                 BorderThickness="0"
                                 Padding="6,16">
-                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto">
+                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
                                 <!-- Rail Logo (Fujifier Emblem) -->
                                 <Border Grid.Row="0" Width="41" Height="41" CornerRadius="14"
                                         Background="#10C9FFDF" BorderBrush="#24B4FFDC" BorderThickness="1"
@@ -1156,15 +1148,6 @@
                                     <StackPanel Spacing="5" HorizontalAlignment="Center">
                                         <PathIcon Data="M 12 15 A 3 3 0 1 0 12 9 A 3 3 0 1 0 12 15 M 19.4 15 a 1.65 1.65 0 0 0 .33 1.82 l .06 .06 a 2 2 0 1 1 -2.83 2.83 l -.06 -.06 a 1.65 1.65 0 0 0 -1.82 -.33 1.65 1.65 0 0 0 -1 1.51 V 21 a 2 2 0 1 1 -4 0 v -.09 A 1.65 1.65 0 0 0 9 19.4 a 1.65 1.65 0 0 0 -1.82 .33 l -.06 .06 a 2 2 0 1 1 -2.83 -2.83 l .06 -.06 a 1.65 1.65 0 0 0 .33 -1.82 1.65 1.65 0 0 0 -1.51 -1 H 3 a 2 2 0 1 1 0 -4 h .09 A 1.65 1.65 0 0 0 4.6 9 a 1.65 1.65 0 0 0 -.33 -1.82 l -.06 -.06 a 2 2 0 1 1 2.83 -2.83 l .06 .06 a 1.65 1.65 0 0 0 1.82 .33 H 9 a 1.65 1.65 0 0 0 1 -1.51 V 3 a 2 2 0 1 1 4 0 v .09 a 1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82 -.33 l .06 -.06 a 2 2 0 1 1 2.83 2.83 l -.06 .06 a 1.65 1.65 0 0 0 -.33 1.82 V 9 a 1.65 1.65 0 0 0 1.51 1 H 21 a 2 2 0 1 1 0 4 h -.09 a 1.65 1.65 0 0 0 -1.51 1 Z" Width="18" Height="18" HorizontalAlignment="Center"/>
                                         <TextBlock Text="{loc:Loc Settings}" FontSize="9" HorizontalAlignment="Center"/>
-                                    </StackPanel>
-                                </Button>
-
-                                <!-- Info / About Button -->
-                                <Button Grid.Row="5" Classes="nav" Command="{Binding OpenAboutCommand}"
-                                        HorizontalAlignment="Center" Margin="0,0,0,6" ToolTip.Tip="{loc:Loc About}">
-                                    <StackPanel Spacing="5" HorizontalAlignment="Center">
-                                        <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z" Width="18" Height="18" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{loc:Loc About}" FontSize="9" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -2263,7 +2246,7 @@
                         BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
                         Padding="16,10">
                     <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Button Grid.Column="0" Command="{Binding CloseCommand}"
+                        <Button Grid.Column="0" Command="{Binding NavigateBackCommand}"
                                 Classes="obsidian-chip" Height="34" Padding="12,0" CornerRadius="17">
                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="‹" FontSize="17" FontWeight="Bold" Margin="0,-2,0,0" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -2271,7 +2254,7 @@
                             </StackPanel>
                         </Button>
 
-                        <TextBlock Grid.Column="1" Text="{loc:Loc Settings}" FontWeight="Bold" FontSize="16.5"
+                        <TextBlock Grid.Column="1" Text="{Binding HeaderTitle}" FontWeight="Bold" FontSize="16.5"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextPrimaryBrush}"/>
 
@@ -2281,14 +2264,55 @@
                     </Grid>
                 </Border>
 
-                <!-- Scrollable Settings Body -->
-                <ScrollViewer x:Name="PreferencesScrollViewer" Grid.Row="1"
-                              HorizontalScrollBarVisibility="Disabled"
-                              IsScrollInertiaEnabled="True">
-                    <StackPanel x:Name="PreferencesContentStack" Spacing="16" MaxWidth="600" HorizontalAlignment="Stretch" Margin="16,12,16,24">
+                <!-- Settings navigation: section list, then the selected section detail -->
+                <Grid Grid.Row="1">
+                    <ScrollViewer x:Name="PreferencesSectionListScrollViewer"
+                                  IsVisible="{Binding IsSectionListVisible}"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  IsScrollInertiaEnabled="True">
+                        <StackPanel x:Name="PreferencesSectionListStack" Spacing="10" MaxWidth="600"
+                                    HorizontalAlignment="Stretch" Margin="16,12,16,24">
+                            <ItemsControl ItemsSource="{Binding SettingsSections}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:PreferencesSection">
+                                        <Button Command="{Binding $parent[ItemsControl].((vm:PreferencesViewModel)DataContext).OpenSectionCommand}"
+                                                CommandParameter="{Binding}"
+                                                Background="Transparent" BorderThickness="0" Padding="0"
+                                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                Cursor="Hand" Margin="0,0,0,10">
+                                            <Border Classes="settings-card" Padding="16,14">
+                                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                                    <Border Grid.Column="0" Width="36" Height="36" CornerRadius="11"
+                                                            Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                            BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1">
+                                                        <PathIcon Data="{Binding IconData}" Width="16" Height="16"
+                                                                  Foreground="{DynamicResource AppAccentLightBrush}"
+                                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
+                                                               Margin="12,0,12,0" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Grid.Column="2" Text="›" FontSize="22"
+                                                               Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                                               VerticalAlignment="Center"/>
+                                                </Grid>
+                                            </Border>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <ScrollViewer x:Name="PreferencesScrollViewer"
+                                  IsVisible="{Binding IsSectionDetailVisible}"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  IsScrollInertiaEnabled="True">
+                        <StackPanel x:Name="PreferencesContentStack" Spacing="16" MaxWidth="600" HorizontalAlignment="Stretch" Margin="16,12,16,24">
 
                         <!-- 1. LANGUAGE -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsGeneralTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2333,7 +2357,7 @@
                         </Border>
 
                         <!-- 1.1 CAMERA (live camera defaults) -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsCameraTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2573,7 +2597,7 @@
                         </Border>
 
                         <!-- 2. THEME -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsGeneralTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2607,7 +2631,7 @@
                         </Border>
 
                         <!-- 1.5 EDITOR -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsEditorTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
                                         BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
@@ -2824,7 +2848,7 @@
                         </Border>
 
                         <!-- 1.6 SAVED CAMERA RECIPES -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsCameraTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2900,7 +2924,7 @@
                         </Border>
 
                         <!-- 2. PERFORMANCE -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsPerformanceTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2948,7 +2972,7 @@
                         </Border>
 
                         <!-- 3. FILE HANDLING -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsFileHandlingTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3195,7 +3219,7 @@
                         </Border>
 
                         <!-- 4. EXPERIMENTAL FEATURES (Capture One RAF Conversion Mode) -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsExperimentalTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3363,7 +3387,7 @@
                         </Border>
 
                         <!-- 5. LICENSE & PLAN -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsLicenseTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3528,7 +3552,7 @@
                         </Border>
 
                         <!-- 6. UPDATES -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsUpdatesTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3569,6 +3593,22 @@
                                                 Classes="secondary" Height="34" Padding="16,0" CornerRadius="17"
                                                 VerticalContentAlignment="Center"/>
                                     </Grid>
+
+                                    <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>
+
+                                    <!-- About entry point (moved out of the headers) -->
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                            <TextBlock Text="{loc:Loc AboutFujifier}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <TextBlock Text="{x:Static common:AppInfo.VersionText}" FontSize="11"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="{loc:Loc About}" Command="{Binding OpenAboutCommand}"
+                                                AutomationProperties.Name="{loc:Loc AboutFujifier}"
+                                                Classes="secondary" Height="34" Padding="16,0" CornerRadius="17"
+                                                VerticalContentAlignment="Center"/>
+                                    </Grid>
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -3584,7 +3624,8 @@
                         <!-- Extra Bottom Clearance -->
                         <Border Height="24"/>
                     </StackPanel>
-                </ScrollViewer>
+                    </ScrollViewer>
+                </Grid>
             </Grid>
         </Grid>
 
@@ -4014,12 +4055,13 @@
                                DataContext="{Binding Camera}"
                                ZIndex="450"/>
 
-        <!-- FULL-SCREEN CAMERA GALLERY (phone and tablet), above all phone screens -->
-        <views:CameraGalleryView x:Name="MobileCameraGalleryView"
-                                 Grid.Row="1"
-                                 IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ShowCameraGallery}"
-                                 DataContext="{Binding CameraGallery}"
-                                 ZIndex="460"/>
+        <!-- FULL-SCREEN LIBRARY PHOTO VIEWER: the shared viewer control hosted once outside the
+             phone/desktop split so both layouts get it. -->
+        <views:PhotoViewerView x:Name="LibraryPhotoViewerView"
+                               Grid.Row="1"
+                               IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Library.Viewer.IsOpen}"
+                               DataContext="{Binding Library.Viewer}"
+                               ZIndex="470"/>
 
         <!-- Non-blocking save/metadata warnings, above every screen. -->
         <controls:WarningToastHost ZIndex="1000"/>

@@ -134,14 +134,13 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteNumber("shadows", Stops(edit.Shadows, ShadowsStops));
                 writer.WriteNumber("whites", Stops(edit.Whites, WhitesStops));
                 writer.WriteNumber("blacks", Clamp(edit.Blacks, -100f, 100f) / 100f * BlacksFraction);
-                // S45: a continuous DR100..400 shoulder. Null inherits the
-                // Fujify step, so a DR200/400 recipe keeps its look after
-                // the engine switch; 100 is off and is left out.
-                float? gcDr = edit.GreyCardDynamicRange
-                    ?? (edit.DynamicRange > 100 ? edit.DynamicRange : null);
-                if (gcDr is float dr && dr > 100f)
+                // S5: the discrete DR step is the only source. DR100 is off and
+                // is left out (the native level is Option<f32>: a present 100
+                // still holds the feature); DR200/400 write the exact numbers
+                // the old continuous slider wrote at those positions.
+                if (DynamicRangeChoices.ToEngineValue(edit.EffectiveDynamicRange) is float dr)
                 {
-                    writer.WriteNumber("dynamic_range", Clamp(dr, 100f, 400f));
+                    writer.WriteNumber("dynamic_range", dr);
                 }
                 writer.WriteEndObject();
                 writer.WriteEndObject();
@@ -229,7 +228,8 @@ namespace Fujify.Services.PhotoEditor
                         if (tone.TryGetProperty("dynamic_range", out JsonElement dr) &&
                             dr.ValueKind == JsonValueKind.Number)
                         {
-                            edit.GreyCardDynamicRange = Clamp(dr.GetSingle(), 100f, 400f);
+                            edit.DynamicRange =
+                                DynamicRangeChoices.FromStoredValue(dr.GetSingle());
                         }
                     }
                 }

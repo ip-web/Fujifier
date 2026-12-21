@@ -476,6 +476,8 @@ namespace Fujify.Localization
             dict["CameraGalleryRefresh"] = "Refresh";
             dict["CameraGalleryClose"] = "Close";
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
+            dict["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.";
+            dict["LibraryScanningFolder"] = "Scanning {0}...";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
             dict["CameraGalleryBackToGrid"] = "返回网格";
@@ -766,6 +768,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "导入任意第三方 3D .cube LUT（17/33/65 网格）。导入的 LUT 会分别显示在胶片模拟菜单和实时相机中。";
             dict["SettingsImportCubeBtn"] = "导入 .cube LUT...";
             dict["LanguageMachineReviewPending"] = "机器翻译 - 等待人工审核";
+            dict["PhotoViewerOpen"] = "在查看器中打开";
+            dict["PhotoViewerTitle"] = "查看器";
+            dict["PhotoViewerDeleteConfirmTitle"] = "删除照片？";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "删除 {0} 张照片？";
+            dict["PhotoViewerDeleteConfirmMessage"] = "删除这张照片？此操作无法在应用内撤销。";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "删除所选的 {0} 张照片？此操作无法在应用内撤销。";
+            dict["PhotoViewerDeleteFailedTitle"] = "删除失败";
+            dict["PhotoViewerDeleteFailedMessage"] = "无法删除：{0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["zh"] = dict;
         }

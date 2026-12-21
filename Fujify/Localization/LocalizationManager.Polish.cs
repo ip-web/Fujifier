@@ -476,6 +476,8 @@ namespace Fujify.Localization
             dict["CameraGalleryRefresh"] = "Refresh";
             dict["CameraGalleryClose"] = "Close";
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
+            dict["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.";
+            dict["LibraryScanningFolder"] = "Scanning {0}...";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
             dict["CameraGalleryBackToGrid"] = "Powrót do siatki";
@@ -766,6 +768,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "Importuj dowolne zewnętrzne LUT-y 3D .cube (siatka 17/33/65). Zaimportowane LUT-y pojawiają się osobno w menu symulacji filmu i w aparacie na żywo.";
             dict["SettingsImportCubeBtn"] = "Importuj LUT-y .cube...";
             dict["LanguageMachineReviewPending"] = "Tłumaczenie maszynowe - oczekuje na przegląd człowieka";
+            dict["PhotoViewerOpen"] = "Otwórz w przeglądarce";
+            dict["PhotoViewerTitle"] = "Przeglądarka";
+            dict["PhotoViewerDeleteConfirmTitle"] = "Usunąć zdjęcie?";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "Usunąć {0} zdjęć?";
+            dict["PhotoViewerDeleteConfirmMessage"] = "Usunąć to zdjęcie? Tej operacji nie można cofnąć w aplikacji.";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "Usunąć {0} wybranych zdjęć? Tej operacji nie można cofnąć w aplikacji.";
+            dict["PhotoViewerDeleteFailedTitle"] = "Usuwanie nie powiodło się";
+            dict["PhotoViewerDeleteFailedMessage"] = "Nie udało się usunąć: {0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["pl"] = dict;
         }

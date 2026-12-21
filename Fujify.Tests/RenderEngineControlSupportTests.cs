@@ -415,7 +415,7 @@ namespace Fujify.Tests
                 case EditControlGroup.FilmSimulation: edit.FilmProfile = FilmProfileId.Velvia; break;
                 case EditControlGroup.Geometry: edit.Rotation90Steps = 1; break;
                 case EditControlGroup.WbFineShift: edit.WbShiftRed = 5; break;
-                case EditControlGroup.DynamicRange: edit.DynamicRange = 400; break;
+                case EditControlGroup.DynamicRange: edit.DynamicRange = DynamicRangeChoice.Dr400; break;
                 case EditControlGroup.Detail: edit.Texture = 50f; break;
                 case EditControlGroup.Defringe: edit.Defringe = 40f; break;
                 case EditControlGroup.Sharpen:

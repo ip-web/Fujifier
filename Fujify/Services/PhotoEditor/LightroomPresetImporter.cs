@@ -161,7 +161,8 @@ namespace Fujify.Services.PhotoEditor
             if (recipe.SparseMask != null)
             {
                 float origExposure = result.ExposureEv;
-                int origDr = result.DynamicRange;
+                DynamicRangeChoice origDr = result.DynamicRange;
+                float? origGcDr = result.GreyCardDynamicRange;
                 CopySettingsMask.ApplySelectedGroups(
                     scaledSource,
                     result,
@@ -172,6 +173,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     result.ExposureEv = origExposure;
                     result.DynamicRange = origDr;
+                    result.GreyCardDynamicRange = origGcDr;
                 }
             }
             else

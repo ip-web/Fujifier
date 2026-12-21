@@ -476,6 +476,8 @@ namespace Fujify.Localization
             dict["CameraGalleryRefresh"] = "Refresh";
             dict["CameraGalleryClose"] = "Close";
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
+            dict["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.";
+            dict["LibraryScanningFolder"] = "Scanning {0}...";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
             dict["CameraGalleryBackToGrid"] = "Назад к сетке";
@@ -766,6 +768,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "Импортируйте любые сторонние 3D .cube LUT (сетка 17/33/65). Импортированные LUT отображаются отдельно в меню плёночных симуляций и в живой камере.";
             dict["SettingsImportCubeBtn"] = "Импорт .cube LUT...";
             dict["LanguageMachineReviewPending"] = "Машинный перевод - ожидает проверки человеком";
+            dict["PhotoViewerOpen"] = "Открыть в просмотрщике";
+            dict["PhotoViewerTitle"] = "Просмотрщик";
+            dict["PhotoViewerDeleteConfirmTitle"] = "Удалить фото?";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "Удалить фото ({0})?";
+            dict["PhotoViewerDeleteConfirmMessage"] = "Удалить это фото? Это нельзя отменить в приложении.";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "Удалить выбранные фото ({0})? Это нельзя отменить в приложении.";
+            dict["PhotoViewerDeleteFailedTitle"] = "Не удалось удалить";
+            dict["PhotoViewerDeleteFailedMessage"] = "Не удалось удалить: {0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["ru"] = dict;
         }

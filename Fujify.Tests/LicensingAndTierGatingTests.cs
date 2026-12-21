@@ -1155,6 +1155,19 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task PreferencesViewModel_OpenAboutCommand_OpensTheAboutView()
+        {
+            int shown = 0;
+            var dialogService = new NoopDialogService { OnShowAbout = () => shown++ };
+            var vm = new PreferencesViewModel(new InMemorySettingsService(), dialogService: dialogService);
+
+            Assert.True(vm.OpenAboutCommand.CanExecute(null));
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.OpenAboutCommand).ExecuteAsync(null);
+
+            Assert.Equal(1, shown);
+        }
+
+        [Fact]
         public async Task PreferencesViewModel_ForgotPasswordCommand_EmptyEmail_ShowsWarning()
         {
             var settings = new MockSettingsService();

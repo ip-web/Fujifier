@@ -518,6 +518,118 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PreferencesViewModel_Sections_AreTheSingleDescriptorListForDesktopAndMobile()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_sections_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var settingsService = new SettingsService(Path.Combine(tempDir, "settings.json"));
+                var vm = new PreferencesViewModel(settingsService);
+
+                Assert.Equal(Enum.GetValues<PreferencesTab>(), vm.SettingsSections.Select(s => s.Tab));
+                Assert.Equal(
+                    new[] { "General", "Camera", "Editor", "Performance", "FileHandling", "Experimental", "License", "Updates" },
+                    vm.SettingsSections.Select(s => s.Id));
+                Assert.Equal(vm.SettingsSections.Count, vm.SettingsSections.Select(s => s.Id).Distinct().Count());
+                Assert.All(vm.SettingsSections, section =>
+                {
+                    Assert.Equal(section.Tab.ToString(), section.Id);
+                    Assert.False(string.IsNullOrWhiteSpace(section.Title));
+                    Assert.False(string.IsNullOrWhiteSpace(section.IconData));
+                });
+
+                // The sidebar's active state is driven by the same descriptors.
+                vm.SelectPerformanceTabCommand.Execute(null);
+                Assert.True(vm.SettingsSections.Single(s => s.Tab == PreferencesTab.Performance).IsSelected);
+                Assert.False(vm.SettingsSections.Single(s => s.Tab == PreferencesTab.General).IsSelected);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void PreferencesViewModel_SectionBack_PopsToTheListBeforeAnyPersistenceOrClose()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_section_back_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string settingsFile = Path.Combine(tempDir, "settings.json");
+                var settingsService = new SettingsService(settingsFile);
+                var vm = new PreferencesViewModel(settingsService);
+                int closeCalls = 0;
+                bool? lastCloseResult = null;
+                vm.CloseAction = ok =>
+                {
+                    closeCalls++;
+                    lastCloseResult = ok;
+                };
+                vm.Suffix = "-staged";
+
+                Assert.True(vm.IsSectionListVisible);
+                Assert.False(vm.IsSectionDetailVisible);
+
+                vm.OpenSectionCommand.Execute(vm.SettingsSections.Single(s => s.Tab == PreferencesTab.General));
+                Assert.True(vm.IsSectionDetailOpen);
+                Assert.True(vm.IsSectionDetailVisible);
+                Assert.False(vm.IsSectionListVisible);
+                Assert.Equal(PreferencesTab.General, vm.SelectedTab);
+
+                // Back from a detail only pops; it must not persist-and-close.
+                vm.NavigateBackCommand.Execute(null);
+                Assert.False(vm.IsSectionDetailOpen);
+                Assert.True(vm.IsSectionListVisible);
+                Assert.Equal(0, closeCalls);
+                Assert.Equal("-fujified", new SettingsService(settingsFile).Settings.Suffix);
+
+                // Back from the list keeps the existing Close semantics (persist, then close).
+                vm.NavigateBackCommand.Execute(null);
+                Assert.Equal(1, closeCalls);
+                Assert.Equal(false, lastCloseResult);
+                Assert.Equal("-staged", new SettingsService(settingsFile).Settings.Suffix);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void PreferencesViewModel_TryOpenSection_DeepLinksToANestedSection()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_deeplink_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var settingsService = new SettingsService(Path.Combine(tempDir, "settings.json"));
+                var vm = new PreferencesViewModel(settingsService);
+
+                Assert.True(vm.TryOpenSection("license"));
+                Assert.Equal(PreferencesTab.License, vm.SelectedTab);
+                Assert.True(vm.IsSectionDetailOpen);
+                Assert.Equal(vm.CurrentSectionTitle, vm.HeaderTitle);
+                Assert.Equal(vm.SettingsSections.Single(s => s.Tab == PreferencesTab.License).Title, vm.HeaderTitle);
+
+                // Unknown ids (including numeric enum values outside the enum) do not navigate.
+                Assert.False(vm.TryOpenSection("not-a-section"));
+                Assert.False(vm.TryOpenSection("99"));
+                Assert.Equal(PreferencesTab.License, vm.SelectedTab);
+                Assert.True(vm.IsSectionDetailOpen);
+
+                vm.ResetSectionNavigation();
+                Assert.True(vm.IsSectionListVisible);
+                Assert.False(vm.IsSectionDetailOpen);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void PreferencesViewModel_ClosePersistsStagedEditsInsteadOfDiscardingThem()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_close_{Guid.NewGuid():N}");
@@ -536,6 +648,61 @@ namespace Fujify.Tests
                 var reloaded = new SettingsService(settingsFile).Settings;
                 Assert.Equal("-closed", reloaded.Suffix);
                 Assert.Equal("-closed-sub", reloaded.SubfolderSuffix);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void PreferencesViewModel_MobileContextWrite_ReadsBackOnAFreshDesktopInstance()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_crossread_mobile_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                // Mobile panel: open a section through its row command, stage edits, then Save.
+                var mobile = new PreferencesViewModel(new SettingsService(settingsFile));
+                mobile.OpenSectionCommand.Execute(
+                    mobile.SettingsSections.Single(section => section.Tab == PreferencesTab.FileHandling));
+                Assert.True(mobile.IsSectionDetailOpen);
+                mobile.Suffix = "-from-mobile";
+                mobile.SubfolderSuffix = "-from-mobile-sub";
+                mobile.SaveCommand.Execute(null);
+
+                // Desktop window: a fresh instance over the same file starts on the list
+                // and reads the same values back.
+                var desktop = new PreferencesViewModel(new SettingsService(settingsFile));
+                Assert.True(desktop.IsSectionListVisible);
+                Assert.Equal("-from-mobile", desktop.Suffix);
+                Assert.Equal("-from-mobile-sub", desktop.SubfolderSuffix);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void PreferencesViewModel_DesktopContextWrite_ReadsBackOnAFreshMobileInstance()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_crossread_desktop_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                // Desktop window: the sidebar selects a tab, a slider value is staged,
+                // then the window is closed (Close persists, it does not revert).
+                var desktop = new PreferencesViewModel(new SettingsService(settingsFile));
+                desktop.SelectTab(PreferencesTab.Editor);
+                desktop.EditorExportQuality = 87;
+                desktop.CloseCommand.Execute(null);
+
+                // Mobile panel: the next open over the same file loads the closed value.
+                var mobile = new PreferencesViewModel(new SettingsService(settingsFile));
+                Assert.Equal(87, mobile.EditorExportQuality);
             }
             finally
             {

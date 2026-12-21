@@ -82,8 +82,8 @@ namespace Fujify.ViewModels
                         if (_host.IsCropMode) _host.IsCropMode = false;
                         if (_host.IsMaskMode) _host.IsMaskMode = false;
                         if (IsRedEyeMode) IsRedEyeMode = false;
-                        if (_host.IsFilmRecipeMode) _host.SetEditorModeCommand.Execute("FullEditor");
-                        _host.NotifyToolModeActivatedForMobile("Heal");
+                        if (_host.IsFilmRecipeMode) _host.SetEditorModeCommand.Execute(EditorModeKeys.FullEditor);
+                        _host.NotifyToolModeActivatedForMobile(EditorMobileTabs.Heal);
                     }
                     if (!value) _host.RaiseMobileLayoutProperties();
                     _host.RaiseToolVisibilityProperties();
@@ -106,8 +106,8 @@ namespace Fujify.ViewModels
                         if (_host.IsCropMode) _host.IsCropMode = false;
                         if (_host.IsMaskMode) _host.IsMaskMode = false;
                         if (IsSpotMode) IsSpotMode = false;
-                        if (_host.IsFilmRecipeMode) _host.SetEditorModeCommand.Execute("FullEditor");
-                        _host.NotifyToolModeActivatedForMobile("Heal");
+                        if (_host.IsFilmRecipeMode) _host.SetEditorModeCommand.Execute(EditorModeKeys.FullEditor);
+                        _host.NotifyToolModeActivatedForMobile(EditorMobileTabs.Heal);
                     }
                     else
                     {

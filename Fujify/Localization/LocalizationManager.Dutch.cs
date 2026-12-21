@@ -476,6 +476,8 @@ namespace Fujify.Localization
             dict["CameraGalleryRefresh"] = "Refresh";
             dict["CameraGalleryClose"] = "Close";
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
+            dict["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.";
+            dict["LibraryScanningFolder"] = "Scanning {0}...";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
             dict["CameraGalleryBackToGrid"] = "Terug naar raster";
@@ -766,6 +768,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "Importeer elke 3D .cube-LUT van derden (17/33/65-grid). Geïmporteerde LUT's verschijnen apart in het filmsimulatiemenu en in de live camera.";
             dict["SettingsImportCubeBtn"] = ".cube-LUT('s) importeren...";
             dict["LanguageMachineReviewPending"] = "Automatisch vertaald - menselijke controle in afwachting";
+            dict["PhotoViewerOpen"] = "Openen in viewer";
+            dict["PhotoViewerTitle"] = "Viewer";
+            dict["PhotoViewerDeleteConfirmTitle"] = "Foto verwijderen?";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "{0} foto's verwijderen?";
+            dict["PhotoViewerDeleteConfirmMessage"] = "Deze foto verwijderen? Dit kan niet ongedaan worden gemaakt in de app.";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "{0} geselecteerde foto's verwijderen? Dit kan niet ongedaan worden gemaakt in de app.";
+            dict["PhotoViewerDeleteFailedTitle"] = "Verwijderen mislukt";
+            dict["PhotoViewerDeleteFailedMessage"] = "Kon niet verwijderen: {0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["nl"] = dict;
         }

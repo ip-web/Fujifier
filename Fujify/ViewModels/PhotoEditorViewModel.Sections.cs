@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Windows.Input;
 using Fujify.Services;
@@ -50,6 +51,18 @@ namespace Fujify.ViewModels
             public const string CropQuick = "CropQuick";
             public const string LensCorrection = "LensCorrection";
             public const string Transform = "Transform";
+
+            /// <summary>
+            /// Every accordion section key. <see cref="EditorSectionRegistry"/>
+            /// describes where each one is hosted; a test keeps the two in
+            /// sync so a new key cannot exist without a host entry.
+            /// </summary>
+            public static readonly IReadOnlyList<string> All =
+            [
+                FilmSimulation, RecipeWhiteBalance, RecipeToneEffects,
+                WhiteBalance, Tone, ColorEffects, ToneCurve, HslMixer, PointColor,
+                ColorGrading, Calibration, Detail, CropQuick, LensCorrection, Transform
+            ];
         }
 
         public const double MinInspectorWidth = 248.0;
@@ -201,6 +214,11 @@ namespace Fujify.ViewModels
         bool IEditorSectionsHost.SupportsRedEye => SupportsRedEye;
         bool IEditorSectionsHost.IsFullEditorMode => IsFullEditorMode;
         bool IEditorSectionsHost.IsFilmRecipeMode => IsFilmRecipeMode;
+        bool IEditorSectionsHost.IsFilmBrowserExpanded
+        {
+            get => IsFilmBrowserExpanded;
+            set => IsFilmBrowserExpanded = value;
+        }
         EditorWorkMode IEditorSectionsHost.WorkMode
         {
             get => WorkMode;

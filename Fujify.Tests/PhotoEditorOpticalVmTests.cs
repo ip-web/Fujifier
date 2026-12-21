@@ -310,25 +310,30 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task DynamicRangeSlider_InheritsTheDrStepAndClamps()
+        public async Task DynamicRangeSteps_WriteOneSourceOfTruthAndReachTheEngine()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
 
-            vm.DynamicRange = 200;
-            Assert.Equal(200f, vm.GreyCardDynamicRange);
-
-            vm.GreyCardDynamicRange = 137f;
-            Assert.Equal(137f, vm.GreyCardDynamicRange);
-            Assert.Equal(137f, vm.SelectedPhoto!.EditParameters.GreyCardDynamicRange);
+            vm.DynamicRange = DynamicRangeChoice.Dr200;
+            Assert.True(vm.IsDr200);
+            Assert.False(vm.IsDr100);
+            Assert.Equal(DynamicRangeChoice.Dr200, vm.SelectedPhoto!.EditParameters.DynamicRange);
+            Assert.Null(vm.SelectedPhoto.EditParameters.GreyCardDynamicRange);
             Assert.True(await seam.WaitForAsync(
-                    r => r.Edit.GreyCardDynamicRange == 137f,
+                    r => r.Edit.DynamicRange == DynamicRangeChoice.Dr200,
                     TimeSpan.FromSeconds(5)),
-                "the continuous Dynamic range slider must reach the engine");
+                "the DR step must reach the engine");
 
-            vm.GreyCardDynamicRange = 50f;
-            Assert.Equal(100f, vm.GreyCardDynamicRange);
-            vm.GreyCardDynamicRange = 500f;
-            Assert.Equal(400f, vm.GreyCardDynamicRange);
+            vm.DynamicRange = DynamicRangeChoice.Dr100;
+            Assert.True(vm.IsDr100);
+            Assert.Equal(DynamicRangeChoice.Dr100, vm.DynamicRange);
+            Assert.Null(vm.SelectedPhoto!.EditParameters.GreyCardDynamicRange);
+
+            // An out-of-set value can only come from code; it is folded to the
+            // nearest step instead of being stored as a free value.
+            vm.DynamicRange = (DynamicRangeChoice)250;
+            Assert.Equal(DynamicRangeChoice.Dr200, vm.DynamicRange);
+            Assert.True(vm.IsDr200);
         }
 
         [Fact]
@@ -338,14 +343,14 @@ namespace Fujify.Tests
                 EditControlCatalog.Get(EditControlGroup.DynamicRange);
             var edit = new RawEditParameters
             {
-                DynamicRange = 400,
+                DynamicRange = DynamicRangeChoice.Dr400,
                 GreyCardDynamicRange = 250f
             };
             Assert.True(definition.IsModified(edit));
 
             definition.Reset(edit);
 
-            Assert.Equal(100, edit.DynamicRange);
+            Assert.Equal(DynamicRangeChoice.Dr100, edit.DynamicRange);
             Assert.Null(edit.GreyCardDynamicRange);
             Assert.False(definition.IsModified(edit));
         }
@@ -394,7 +399,7 @@ namespace Fujify.Tests
         public async Task Compare_NeutralFrameDropsTheDynamicRangeShoulder()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
-            vm.GreyCardDynamicRange = 250f;
+            vm.DynamicRange = DynamicRangeChoice.Dr400;
 
             vm.IsComparingOriginal = true;
             Assert.True(await seam.WaitForAsync(
@@ -403,7 +408,7 @@ namespace Fujify.Tests
                 "compare must request the neutral frame");
 
             RawEditParameters neutral = seam.Last(r => r.Request.ForceNeutralCompare).Edit;
-            Assert.Equal(100, neutral.DynamicRange);
+            Assert.Equal(DynamicRangeChoice.Dr100, neutral.DynamicRange);
             Assert.Null(neutral.GreyCardDynamicRange);
         }
 

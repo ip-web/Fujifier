@@ -411,7 +411,7 @@ namespace Fujify.Services.PhotoEditor
     /// <summary>
     /// Non-destructive RAW development &amp; Fujifilm F-Log2 LUT recipe parameters.
     /// </summary>
-    public sealed class RawEditParameters
+    public sealed class RawEditParameters : IJsonOnDeserialized
     {
         public FilmProfileId FilmProfile { get; set; } = FilmProfileId.Provia;
         // Camera rendering-engine selection. Fujifier (the enum default) is
@@ -451,12 +451,14 @@ namespace Fujify.Services.PhotoEditor
         public float Shadows { get; set; } = 0f; // -100..100
         public float Whites { get; set; } = 0f; // -100..100
         public float Blacks { get; set; } = 0f; // -100..100
-        public int DynamicRange { get; set; } = 100; // 100, 200, 400
-        // S45: the GreyCard continuous shoulder, 100..400, where 100 is
-        // off. Null inherits DynamicRange, so a DR200/400 recipe still
-        // acts after the engine switch without touching the old field.
-        // Left out of the saved JSON at null so existing edits are
-        // unchanged.
+        // S5: the one dynamic-range source of truth. The enum values are the
+        // historical 100/200/400 numbers, so the serialized key and values are
+        // unchanged for existing recipes and edits.
+        public DynamicRangeChoice DynamicRange { get; set; } = DynamicRangeChoice.Dr100;
+        // S45/S5: the old continuous GreyCard shoulder (100..400), kept only so
+        // pre-S5 recipes and edits still load. It is folded into DynamicRange on
+        // deserialization (nearest step, ties round down) and cleared in memory;
+        // loading never rewrites the file. Left out of the saved JSON at null.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public float? GreyCardDynamicRange { get; set; }
         public float Tonality { get; set; } = 0f; // -100..100; Photon BasicTone axis (rendering deferred)
@@ -647,6 +649,31 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
+        /// S5 migration for the old continuous shoulder. The legacy value wins
+        /// over the step, exactly as it did in the engine mapper, and is then
+        /// cleared so there is a single source of truth in memory. Idempotent:
+        /// after the first call the legacy value is null. Runs once per
+        /// deserialization through <see cref="IJsonOnDeserialized"/>; it never
+        /// writes to disk, so a stored file keeps its legacy key until the user
+        /// edits and the document is saved again.
+        /// </summary>
+        public void NormalizeDynamicRange()
+        {
+            DynamicRange = DynamicRangeChoices.FromStoredValue(
+                (double?)GreyCardDynamicRange ?? (double)DynamicRange);
+            GreyCardDynamicRange = null;
+        }
+
+        void IJsonOnDeserialized.OnDeserialized() => NormalizeDynamicRange();
+
+        /// <summary>The step the engine acts on: the migrated enum, or the
+        /// legacy shoulder when an edit was built in code without migration.</summary>
+        [JsonIgnore]
+        public DynamicRangeChoice EffectiveDynamicRange =>
+            DynamicRangeChoices.FromStoredValue(
+                (double?)GreyCardDynamicRange ?? (double)DynamicRange);
+
+        /// <summary>
         /// Resets the edit to its defaults. <paramref name="preserveRenderingEngine"/> keeps the
         /// selected engine (the camera recipe reset owns that choice); the engine's own selection
         /// fields are still cleared, so callers that preserve the engine restore their selection.
@@ -678,7 +705,7 @@ namespace Fujify.Services.PhotoEditor
             Shadows = 0f;
             Whites = 0f;
             Blacks = 0f;
-            DynamicRange = 100;
+            DynamicRange = DynamicRangeChoice.Dr100;
             GreyCardDynamicRange = null;
             Tonality = 0f;
             Saturation = 0f;
@@ -853,6 +880,6 @@ namespace Fujify.Services.PhotoEditor
             MathF.Abs(Shadows) > 0.01f ||
             MathF.Abs(Whites) > 0.01f ||
             MathF.Abs(Blacks) > 0.01f ||
-            DynamicRange != 100;
+            EffectiveDynamicRange != DynamicRangeChoice.Dr100;
     }
 }
