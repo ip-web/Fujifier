@@ -3134,6 +3134,20 @@ either clear that or record the new failure.
   one finger and pan without a jump, and open a 60 MP RAW without a memory
   kill.
 
+### Unverified on Apple hardware
+
+None of these has run in this environment (no Mac, iPhone or iPad). Each needs
+real hardware; the check is what proves it.
+
+| Needs | Check that proves it |
+|---|---|
+| Metal adapter up on macOS | Open a RAW in the editor: the capsule reads `GPU: <adapter> · Metal · single-pass` (or `two-pass`) and the host log has `viewport memory budget <N> MiB from host-statistics`. The CI `--family apple` preflight only proves Metal is compiled in. |
+| Metal adapter up on iOS | On a device, open a RAW: the capsule shows Metal and the budget line says `from os-proc-available`. |
+| `os_proc_available_memory()` returns a sane value on device | The host log `viewport memory budget <N> MiB from os-proc-available`: N > 0 and no larger than the device's installed RAM (it is jetsam headroom, not total RAM). A `from system` line means the P/Invoke failed; `[IosMemory] os_proc_available_memory failed: ...` says why. The iOS native self-test does not call this code. |
+| Real trackpad magnify delivery | Mac with a trackpad, two-finger pinch over the image: focal zoom around the cursor, one crisp settle on lift, no double zoom (manual checklist item 1 below). |
+| Pinch plus two-finger scroll does not double-zoom | Interleave a pinch and a scroll: the wheel handler is suppressed from magnify Started to Ended, so the image zooms once (manual checklist item 2 below). |
+| A 60 MP RAW opens on iOS without a memory kill | Open the 60 MP RAW on the device: no jetsam kill in the device log, the budget line appears, and the FFI's integrated-mobile source cap applies before upload. |
+
 ## Apple gestures (macOS trackpad, iOS touch)
 
 Avalonia reports the two-finger gesture differently per platform, so the
