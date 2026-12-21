@@ -397,13 +397,6 @@
                                                         Content="{loc:Loc Clear}" FontSize="11.5"
                                                         ToolTip.Tip="{loc:Loc TooltipClearQueue}"/>
 
-                                                <Button Command="{Binding OpenAboutCommand}" AutomationProperties.Name="{loc:Loc About}"
-                                                        Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
-                                                        ToolTip.Tip="{loc:Loc About}">
-                                                    <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
-                                                              Width="15" Height="15" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                                </Button>
-
                                                 <Button Command="{Binding OpenPreferencesCommand}" AutomationProperties.Name="{loc:Loc Settings}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
                                                         ToolTip.Tip="{loc:Loc Settings}">
@@ -700,17 +693,8 @@
                                         </Button>
                                     </Grid>
 
-                                    <!-- Right Actions: About Button + Preferences Button + Fold Down Button -->
+                                    <!-- Right Actions: Preferences Button + Fold Down Button -->
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <!-- About Button -->
-                                        <Button Command="{Binding OpenAboutCommand}" AutomationProperties.Name="{loc:Loc About}"
-                                                Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
-                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                                ToolTip.Tip="{loc:Loc About}">
-                                            <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
-                                                      Width="14" Height="14" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                        </Button>
-
                                         <!-- Preferences Cog Button -->
                                         <Button Command="{Binding OpenPreferencesCommand}" AutomationProperties.Name="{loc:Loc Settings}"
                                                 Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
@@ -1094,7 +1078,7 @@
                         <Border Grid.Column="0" Background="Transparent"
                                 BorderThickness="0"
                                 Padding="6,16">
-                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto">
+                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
                                 <!-- Rail Logo (Fujifier Emblem) -->
                                 <Border Grid.Row="0" Width="41" Height="41" CornerRadius="14"
                                         Background="#10C9FFDF" BorderBrush="#24B4FFDC" BorderThickness="1"
@@ -1156,15 +1140,6 @@
                                     <StackPanel Spacing="5" HorizontalAlignment="Center">
                                         <PathIcon Data="M 12 15 A 3 3 0 1 0 12 9 A 3 3 0 1 0 12 15 M 19.4 15 a 1.65 1.65 0 0 0 .33 1.82 l .06 .06 a 2 2 0 1 1 -2.83 2.83 l -.06 -.06 a 1.65 1.65 0 0 0 -1.82 -.33 1.65 1.65 0 0 0 -1 1.51 V 21 a 2 2 0 1 1 -4 0 v -.09 A 1.65 1.65 0 0 0 9 19.4 a 1.65 1.65 0 0 0 -1.82 .33 l -.06 .06 a 2 2 0 1 1 -2.83 -2.83 l .06 -.06 a 1.65 1.65 0 0 0 .33 -1.82 1.65 1.65 0 0 0 -1.51 -1 H 3 a 2 2 0 1 1 0 -4 h .09 A 1.65 1.65 0 0 0 4.6 9 a 1.65 1.65 0 0 0 -.33 -1.82 l -.06 -.06 a 2 2 0 1 1 2.83 -2.83 l .06 .06 a 1.65 1.65 0 0 0 1.82 .33 H 9 a 1.65 1.65 0 0 0 1 -1.51 V 3 a 2 2 0 1 1 4 0 v .09 a 1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82 -.33 l .06 -.06 a 2 2 0 1 1 2.83 2.83 l -.06 .06 a 1.65 1.65 0 0 0 -.33 1.82 V 9 a 1.65 1.65 0 0 0 1.51 1 H 21 a 2 2 0 1 1 0 4 h -.09 a 1.65 1.65 0 0 0 -1.51 1 Z" Width="18" Height="18" HorizontalAlignment="Center"/>
                                         <TextBlock Text="{loc:Loc Settings}" FontSize="9" HorizontalAlignment="Center"/>
-                                    </StackPanel>
-                                </Button>
-
-                                <!-- Info / About Button -->
-                                <Button Grid.Row="5" Classes="nav" Command="{Binding OpenAboutCommand}"
-                                        HorizontalAlignment="Center" Margin="0,0,0,6" ToolTip.Tip="{loc:Loc About}">
-                                    <StackPanel Spacing="5" HorizontalAlignment="Center">
-                                        <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z" Width="18" Height="18" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{loc:Loc About}" FontSize="9" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -3566,6 +3541,22 @@
                                         </StackPanel>
                                         <Button Grid.Column="1" Content="{loc:Loc CheckNow}" Command="{Binding CheckForUpdatesCommand}"
                                                 IsEnabled="{Binding !IsCheckingForUpdate}"
+                                                Classes="secondary" Height="34" Padding="16,0" CornerRadius="17"
+                                                VerticalContentAlignment="Center"/>
+                                    </Grid>
+
+                                    <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>
+
+                                    <!-- About entry point (moved out of the headers) -->
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                            <TextBlock Text="{loc:Loc AboutFujifier}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <TextBlock Text="{x:Static common:AppInfo.VersionText}" FontSize="11"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="{loc:Loc About}" Command="{Binding OpenAboutCommand}"
+                                                AutomationProperties.Name="{loc:Loc AboutFujifier}"
                                                 Classes="secondary" Height="34" Padding="16,0" CornerRadius="17"
                                                 VerticalContentAlignment="Center"/>
                                     </Grid>

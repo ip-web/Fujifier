@@ -94,6 +94,7 @@ namespace Fujify.Tests
     internal sealed class NoopDialogService : IDialogService
     {
         public Func<string, FileConflictResolution>? OnPromptFileConflict { get; set; }
+        public Action? OnShowAbout { get; set; }
         public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
         public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
         public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) =>
@@ -103,7 +104,11 @@ namespace Fujify.Tests
         public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
         public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) => Task.FromResult<string?>(null);
         public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-        public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
+        public Task ShowAboutDialogAsync(Window? owner)
+        {
+            OnShowAbout?.Invoke();
+            return Task.CompletedTask;
+        }
         public Task<string?> ShowSaveImageDialogAsync(Window? owner, string title, string suggestedFileName, string? initialDirectory, string extension) => Task.FromResult<string?>(null);
         public Task<string?> ShowOpenArchiveDialogAsync(Window? owner, string title) => Task.FromResult<string?>(null);
         public Task<IReadOnlyList<string>> ShowOpenCustomLutFilesDialogAsync(Window? owner, string title) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());

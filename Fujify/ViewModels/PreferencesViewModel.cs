@@ -1111,6 +1111,7 @@ namespace Fujify.ViewModels
         public ICommand RefreshDevicesCommand { get; }
         public ICommand DeactivateDeviceCommand { get; }
         public ICommand CheckForUpdatesCommand { get; }
+        public ICommand OpenAboutCommand { get; }
         public ICommand AccountLoginCommand { get; }
         public ICommand ForgotPasswordCommand { get; }
         public ICommand LogoutAccountCommand { get; }
@@ -2210,6 +2211,8 @@ namespace Fujify.ViewModels
                 }
             });
 
+            OpenAboutCommand = new AsyncRelayCommand(ExecuteOpenAboutAsync);
+
             UpdateRegisteredDevicesCollection();
             if (_licenseService.IsPro || _licenseService.IsAccountLoggedIn)
             {
@@ -3228,6 +3231,16 @@ namespace Fujify.ViewModels
             {
                 System.Diagnostics.Debug.WriteLine($"[PreferencesViewModel] Failed to display result dialog: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Opens the About view from Settings. Mobile shows the About slide panel over Settings;
+        /// <see cref="MainViewModel"/> restores Settings when About closes.
+        /// </summary>
+        private async Task ExecuteOpenAboutAsync()
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            await dialogService.ShowAboutDialogAsync(OwnerWindow);
         }
     }
 

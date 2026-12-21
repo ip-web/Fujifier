@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Fujify.ViewModels"
         xmlns:controls="using:Fujify.Controls"
+        xmlns:common="using:Fujify.Common"
         xmlns:loc="using:Fujify.Localization"
         x:Class="Fujify.Views.PreferencesWindow"
         x:DataType="vm:PreferencesViewModel"
@@ -1550,6 +1551,30 @@
                                                         VerticalContentAlignment="Center"/>
                                             </Grid>
                                         </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- About entry point (moved out of the headers) -->
+                                <Border Classes="panel" ClipToBounds="True">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <Border Grid.Row="0" Padding="18,12" Background="Transparent"
+                                                BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
+                                            <TextBlock Text="{loc:Loc AboutFujifier}" FontWeight="SemiBold" FontSize="13"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </Border>
+
+                                        <Grid Grid.Row="1" Margin="18,14" ColumnDefinitions="*,Auto">
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                                <TextBlock Text="Fujifier" FontWeight="SemiBold" FontSize="12"
+                                                           Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <TextBlock Text="{x:Static common:AppInfo.VersionText}" FontSize="11"
+                                                           Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" Content="{loc:Loc About}" Command="{Binding OpenAboutCommand}"
+                                                    AutomationProperties.Name="{loc:Loc AboutFujifier}"
+                                                    Classes="secondary" Height="34" Padding="16,0" CornerRadius="17"
+                                                    VerticalContentAlignment="Center"/>
+                                        </Grid>
                                     </Grid>
                                 </Border>
                             </StackPanel>

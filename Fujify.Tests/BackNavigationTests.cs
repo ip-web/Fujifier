@@ -39,6 +39,29 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void HandleBackAction_WhenAboutOpenedFromSettings_ReturnsToSettings()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.ShowPreferencesModal();
+            Assert.True(vm.IsPreferencesModal, "Settings should be open first.");
+
+            vm.ShowAboutModal();
+            Assert.True(vm.IsAboutModal, "About should be layered over Settings.");
+            Assert.False(vm.IsPreferencesModal, "Settings is hidden while About is shown.");
+
+            bool handled = vm.HandleBackAction();
+
+            Assert.True(handled);
+            Assert.False(vm.IsAboutModal);
+            Assert.True(vm.IsPreferencesModal, "Back from About must return to Settings, not the main screen.");
+            Assert.True(vm.IsModalOpen);
+
+            // The next Back closes Settings for real.
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.IsModalOpen, "The second Back should close Settings.");
+        }
+
+        [Fact]
         public void HandleBackAction_WhenOnMainViewWithNothingOpen_ReturnsFalse()
         {
             var vm = new MainViewModel(settingsService: new InMemorySettingsService());
