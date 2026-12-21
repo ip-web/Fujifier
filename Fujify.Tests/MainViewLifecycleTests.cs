@@ -103,5 +103,59 @@ namespace Fujify.Tests
             vm.IsModalOpen = false;
             Assert.True(calls > detachedCalls);
         }
+        [Fact]
+        public void PreferencesPanel_HostsASectionListThatSwapsToTheSharedDetail()
+        {
+            XDocument doc = LoadMainViewAxaml();
+
+            XElement list = doc.Descendants().Single(e =>
+                (string?)e.Attribute(Xaml + "Name") == "PreferencesSectionListScrollViewer");
+            Assert.Equal("{Binding IsSectionListVisible}", (string?)list.Attribute("IsVisible"));
+
+            XElement detail = doc.Descendants().Single(e =>
+                (string?)e.Attribute(Xaml + "Name") == "PreferencesScrollViewer");
+            Assert.Equal("{Binding IsSectionDetailVisible}", (string?)detail.Attribute("IsVisible"));
+
+            Assert.Contains(doc.Descendants(), e => (string?)e.Attribute("ItemsSource") == "{Binding SettingsSections}");
+        }
+
+        [Fact]
+        public void PreferencesPanel_EverySettingsCardBelongsToASection()
+        {
+            XDocument doc = LoadMainViewAxaml();
+
+            var cardBindings = doc.Descendants()
+                .Where(e => e.Name.LocalName == "Border" && (string?)e.Attribute("Classes") == "settings-card")
+                .Select(e => (string?)e.Attribute("IsVisible"))
+                .Where(v => v != null && v.StartsWith("{Binding Is", System.StringComparison.Ordinal) && v.EndsWith("TabSelected}", System.StringComparison.Ordinal))
+                .ToList();
+
+            Assert.Equal(10, cardBindings.Count);
+            foreach (string section in new[] { "General", "Camera", "Editor", "Performance", "FileHandling", "Experimental", "License", "Updates" })
+            {
+                Assert.Contains(cardBindings, v => v == $"{{Binding Is{section}TabSelected}}");
+            }
+        }
+
+        [Fact]
+        public void DesktopPreferencesSidebar_ConsumesTheSharedSectionDescriptors()
+        {
+            XDocument doc = LoadTestContent("PreferencesWindow.axaml");
+
+            Assert.Contains(doc.Descendants(), e => (string?)e.Attribute("ItemsSource") == "{Binding SettingsSections}");
+            Assert.Contains(doc.Descendants(), e =>
+                e.Name.LocalName == "PathIcon" && (string?)e.Attribute("Data") == "{Binding IconData}");
+
+            // One templated row instead of eight hand-written sidebar buttons.
+            Assert.Single(doc.Descendants(), e =>
+                e.Name.LocalName == "Button" && (string?)e.Attribute("Classes") == "settings-tab");
+        }
+
+        private static XDocument LoadTestContent(string fileName)
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, "TestContent", fileName);
+            Assert.True(File.Exists(path), $"TestContent/{fileName} not found at {path}");
+            return XDocument.Load(path);
+        }
     }
 }

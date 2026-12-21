@@ -2263,7 +2263,7 @@
                         BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
                         Padding="16,10">
                     <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Button Grid.Column="0" Command="{Binding CloseCommand}"
+                        <Button Grid.Column="0" Command="{Binding NavigateBackCommand}"
                                 Classes="obsidian-chip" Height="34" Padding="12,0" CornerRadius="17">
                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="‹" FontSize="17" FontWeight="Bold" Margin="0,-2,0,0" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -2271,7 +2271,7 @@
                             </StackPanel>
                         </Button>
 
-                        <TextBlock Grid.Column="1" Text="{loc:Loc Settings}" FontWeight="Bold" FontSize="16.5"
+                        <TextBlock Grid.Column="1" Text="{Binding HeaderTitle}" FontWeight="Bold" FontSize="16.5"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextPrimaryBrush}"/>
 
@@ -2281,14 +2281,55 @@
                     </Grid>
                 </Border>
 
-                <!-- Scrollable Settings Body -->
-                <ScrollViewer x:Name="PreferencesScrollViewer" Grid.Row="1"
-                              HorizontalScrollBarVisibility="Disabled"
-                              IsScrollInertiaEnabled="True">
-                    <StackPanel x:Name="PreferencesContentStack" Spacing="16" MaxWidth="600" HorizontalAlignment="Stretch" Margin="16,12,16,24">
+                <!-- Settings navigation: section list, then the selected section detail -->
+                <Grid Grid.Row="1">
+                    <ScrollViewer x:Name="PreferencesSectionListScrollViewer"
+                                  IsVisible="{Binding IsSectionListVisible}"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  IsScrollInertiaEnabled="True">
+                        <StackPanel x:Name="PreferencesSectionListStack" Spacing="10" MaxWidth="600"
+                                    HorizontalAlignment="Stretch" Margin="16,12,16,24">
+                            <ItemsControl ItemsSource="{Binding SettingsSections}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:PreferencesSection">
+                                        <Button Command="{Binding $parent[ItemsControl].((vm:PreferencesViewModel)DataContext).OpenSectionCommand}"
+                                                CommandParameter="{Binding}"
+                                                Background="Transparent" BorderThickness="0" Padding="0"
+                                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                Cursor="Hand" Margin="0,0,0,10">
+                                            <Border Classes="settings-card" Padding="16,14">
+                                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                                    <Border Grid.Column="0" Width="36" Height="36" CornerRadius="11"
+                                                            Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                            BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1">
+                                                        <PathIcon Data="{Binding IconData}" Width="16" Height="16"
+                                                                  Foreground="{DynamicResource AppAccentLightBrush}"
+                                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
+                                                               Margin="12,0,12,0" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Grid.Column="2" Text="›" FontSize="22"
+                                                               Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                                               VerticalAlignment="Center"/>
+                                                </Grid>
+                                            </Border>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <ScrollViewer x:Name="PreferencesScrollViewer"
+                                  IsVisible="{Binding IsSectionDetailVisible}"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  IsScrollInertiaEnabled="True">
+                        <StackPanel x:Name="PreferencesContentStack" Spacing="16" MaxWidth="600" HorizontalAlignment="Stretch" Margin="16,12,16,24">
 
                         <!-- 1. LANGUAGE -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsGeneralTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2333,7 +2374,7 @@
                         </Border>
 
                         <!-- 1.1 CAMERA (live camera defaults) -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsCameraTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2573,7 +2614,7 @@
                         </Border>
 
                         <!-- 2. THEME -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsGeneralTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2607,7 +2648,7 @@
                         </Border>
 
                         <!-- 1.5 EDITOR -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsEditorTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
                                         BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
@@ -2824,7 +2865,7 @@
                         </Border>
 
                         <!-- 1.6 SAVED CAMERA RECIPES -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsCameraTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2900,7 +2941,7 @@
                         </Border>
 
                         <!-- 2. PERFORMANCE -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsPerformanceTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -2948,7 +2989,7 @@
                         </Border>
 
                         <!-- 3. FILE HANDLING -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsFileHandlingTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3195,7 +3236,7 @@
                         </Border>
 
                         <!-- 4. EXPERIMENTAL FEATURES (Capture One RAF Conversion Mode) -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsExperimentalTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3363,7 +3404,7 @@
                         </Border>
 
                         <!-- 5. LICENSE & PLAN -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsLicenseTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3528,7 +3569,7 @@
                         </Border>
 
                         <!-- 6. UPDATES -->
-                        <Border Classes="settings-card" ClipToBounds="True">
+                        <Border Classes="settings-card" ClipToBounds="True" IsVisible="{Binding IsUpdatesTabSelected}">
                             <Grid RowDefinitions="Auto,*">
                                 <!-- Inner Group Header -->
                                 <Border Grid.Row="0" Padding="18,12" Background="Transparent"
@@ -3584,7 +3625,8 @@
                         <!-- Extra Bottom Clearance -->
                         <Border Height="24"/>
                     </StackPanel>
-                </ScrollViewer>
+                    </ScrollViewer>
+                </Grid>
             </Grid>
         </Grid>
 
