@@ -2634,6 +2634,7 @@ namespace Fujify.ViewModels
                 // About was opened from Settings: put Settings back, without reloading it,
                 // so Back/Close from About does not land on the main screen or drop edits.
                 ModalType = "Preferences";
+                ModalTitle = "Settings";
                 IsModalOpen = true;
             }
 
