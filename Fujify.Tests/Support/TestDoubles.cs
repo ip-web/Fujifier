@@ -95,6 +95,8 @@ namespace Fujify.Tests
     {
         public Func<string, FileConflictResolution>? OnPromptFileConflict { get; set; }
         public Action? OnShowAbout { get; set; }
+        public int AboutShownCount { get; private set; }
+        public Window? LastAboutOwner { get; private set; }
         public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
         public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
         public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) =>
@@ -106,6 +108,8 @@ namespace Fujify.Tests
         public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
         public Task ShowAboutDialogAsync(Window? owner)
         {
+            AboutShownCount++;
+            LastAboutOwner = owner;
             OnShowAbout?.Invoke();
             return Task.CompletedTask;
         }
