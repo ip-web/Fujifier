@@ -538,6 +538,56 @@ namespace Fujify.Tests
             Assert.Equal(2100, ui.Updates);
         }
 
+        [Fact]
+        public void ViewModelHistogramOverlay_ShouldNotAllocatePerUpdate_OnceWarm()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), $"FujifyHistogramContract_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                using var vm = new PhotoCameraViewModel(
+                    catalogService: new PhotoCatalogService(
+                        Path.Combine(dir, "catalog.json"), persistToDisk: false),
+                    settingsService: new SettingsService(Path.Combine(dir, "settings.json")),
+                    lutService: new OfficialLutService(dir));
+
+                var source = new FakeFrameSource();
+                int channelRaises = 0;
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName != null &&
+                        e.PropertyName.StartsWith("Hist", StringComparison.Ordinal))
+                    {
+                        channelRaises++;
+                    }
+                };
+
+                // Warm the polygon capacity, the bucket math and the event path.
+                for (int i = 0; i < 100; i++) vm.ApplyHistogramToOverlay(source.Next());
+                Assert.Equal(46, vm.HistLumaPoints.Count);
+
+                // Double buffering still publishes a different collection reference
+                // per update, or the Polygon binding would never invalidate.
+                var shown = vm.HistLumaPoints;
+                vm.ApplyHistogramToOverlay(source.Next());
+                Assert.NotSame(shown, vm.HistLumaPoints);
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 2000; i++) vm.ApplyHistogramToOverlay(source.Next());
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+                // Reused Points, one bucket buffer and cached PropertyChanged args:
+                // 2000 overlay updates must not allocate a fresh point set.
+                Assert.True(allocated < 1024,
+                    $"view-model overlay allocated {allocated} bytes across 2000 updates");
+                Assert.Equal(4 * 2101, channelRaises);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
         // ---- 4. Toggle persistence ---------------------------------------------
 
         [Fact]

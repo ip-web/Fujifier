@@ -36,7 +36,8 @@ namespace Fujify.Services
         /// <summary>
         /// Long edge the camera samples to before binning. The preview is already
         /// small, so this only trims the per-frame binning cost on high-quality
-        /// preview streams; 384 keeps a ~256-512 px wide sample.
+        /// preview streams. With <c>ceil(longest / 384)</c> steps the sampled long
+        /// edge stays in (192, 384] px.
         /// </summary>
         public const int DefaultSampledLongEdge = 384;
 

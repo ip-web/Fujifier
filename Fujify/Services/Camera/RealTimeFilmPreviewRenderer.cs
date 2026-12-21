@@ -633,6 +633,8 @@ namespace Fujify.Services.Camera
         /// Rec.709 luma) from the finished display pixels - after the look, tone,
         /// flash, sharpness and soft-light stages - with row/column sampling, so the
         /// cost does not follow the frame resolution and no buffer is allocated.
+        /// The bins cover the graded frame before the view's centre aspect crop:
+        /// the crop only drops edge pixels, so binning here avoids a cropped copy.
         /// </summary>
         public void ApplyToPreviewBgra(byte[] srcBgra, int width, int height, byte[] dstBgra, PreviewHistogram? histogram = null, bool dither = false)
         {

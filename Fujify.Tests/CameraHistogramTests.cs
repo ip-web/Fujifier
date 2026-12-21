@@ -265,6 +265,54 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void Publisher_ShouldReportWhenTheNextUpdateIsDue()
+        {
+            var publisher = new CameraHistogramPublisher();
+            var frame = new PreviewHistogram();
+            var display = new PreviewHistogram();
+
+            Assert.True(publisher.IsUpdateDue(0));
+            SetMarker(frame, 0);
+            Assert.True(publisher.TryStore(frame, 0));
+
+            // In flight: a second frame must not schedule another post.
+            Assert.False(publisher.IsUpdateDue(0));
+            Assert.True(publisher.TryTake(display));
+
+            // Capped until the interval elapses.
+            Assert.False(publisher.IsUpdateDue(CameraHistogramPublisher.MinIntervalMs - 1));
+            Assert.True(publisher.IsUpdateDue(CameraHistogramPublisher.MinIntervalMs));
+        }
+
+        [Fact]
+        public void Display_ShouldAlternateTwoReusedPointSets_PerChannel()
+        {
+            var display = new CameraHistogramDisplay();
+            var bins = new PreviewHistogram();
+            bins.R[128] = 1000;
+
+            var luma0 = display.Luma;
+            var red0 = display.Red;
+            display.Update(bins);
+            Assert.NotSame(luma0, display.Luma);
+            Assert.NotSame(red0, display.Red);
+
+            display.Update(bins);
+            Assert.Same(luma0, display.Luma);
+            Assert.Same(red0, display.Red);
+            Assert.Equal(46, display.Luma.Count);
+            Assert.Equal(46, display.Red.Count);
+
+            // The peak lands in the bucket that owns bin 128 (bucket 22 of 44).
+            int peak = 0;
+            for (int i = 1; i < 44; i++)
+            {
+                if (display.Red[i + 1].Y < display.Red[peak + 1].Y) peak = i;
+            }
+            Assert.Equal(22, peak);
+        }
+
+        [Fact]
         public void ShowHistogramToggle_ShouldPersistThroughCameraSettings()
         {
             string path = Path.Combine(_testDir, "settings.json");

@@ -187,6 +187,42 @@ namespace Fujify.Tests
             Assert.Equal(16, sum);
         }
 
+        [Fact]
+        public void HistogramMatchesTheGradedOutput_ForEveryChannel()
+        {
+            var lut = new FotufilmPreviewLut("affine", "{}", false, BuildAffineCube(N));
+            const int width = 5;
+            const int height = 3;
+            byte[] src = Pattern(width, height, invertPixel: -1);
+            byte[] dst = new byte[src.Length];
+            var histogram = new PreviewHistogram();
+            new FotufilmPreviewRenderer().ApplyToPreviewBgra(src, width, height, dst, lut, histogram);
+
+            // The look really changed the pixels, so pre-grade bins would differ.
+            Assert.NotEqual(src, dst);
+
+            // Reference bins from the GRADED bytes; a 5x3 frame samples every pixel.
+            var luma = new int[256];
+            var r = new int[256];
+            var g = new int[256];
+            var b = new int[256];
+            for (int i = 0; i < dst.Length; i += 4)
+            {
+                byte bb = dst[i];
+                byte gg = dst[i + 1];
+                byte rr = dst[i + 2];
+                b[bb]++;
+                g[gg]++;
+                r[rr]++;
+                luma[(int)(0.2126 * rr + 0.7152 * gg + 0.0722 * bb + 0.5)]++;
+            }
+
+            Assert.Equal(luma, histogram.Luma);
+            Assert.Equal(r, histogram.R);
+            Assert.Equal(g, histogram.G);
+            Assert.Equal(b, histogram.B);
+        }
+
         private static float[] BuildAffineCube(int n)
         {
             var rgb = new float[n * n * n * 3];

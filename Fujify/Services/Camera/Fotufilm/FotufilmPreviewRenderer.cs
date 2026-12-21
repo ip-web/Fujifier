@@ -46,6 +46,8 @@ namespace Fujify.Services.Camera.Fotufilm
         /// <summary>
         /// Applies a blue-major display-sRGB cube directly. <paramref name="dimension"/>
         /// must match the cube's side; a null or short cube leaves the frame untouched.
+        /// A <paramref name="histogram"/> target is filled from the graded output
+        /// (before the view's centre aspect crop, which only drops edge pixels).
         /// </summary>
         public void ApplyToPreviewBgra(
             byte[] srcBgra, int width, int height, byte[] dstBgra,

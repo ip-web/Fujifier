@@ -21,6 +21,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -101,7 +102,6 @@ namespace Fujify.ViewModels
         };
 
         private const int MaxBurstFrameCap = 8;
-        private const int MiniHistogramBuckets = 44;
 
         private readonly OfficialLutService _lutService;
         private readonly PhotoCatalogService _catalogService;
@@ -130,9 +130,17 @@ namespace Fujify.ViewModels
         private readonly WriteableBitmap?[] _viewfinderPool = new WriteableBitmap?[2];
         private int _viewfinderPoolIdx;
         private readonly PreviewHistogram _previewHistogram = new();
-        private readonly PreviewHistogram _histogramDisplay = new();
+        private readonly PreviewHistogram _histogramTake = new();
         private readonly CameraHistogramPublisher _histogramPublisher = new();
-        private readonly double[] _histogramHeights = new double[MiniHistogramBuckets];
+        private readonly CameraHistogramDisplay _histogramDisplay = new();
+        // Cached so the throttled UI post does not allocate a delegate per update.
+        private readonly Action _applyPendingHistogramAction;
+        // Cached PropertyChanged args: the overlay raises these at 12.5 Hz, and
+        // SetProperty would allocate a fresh args object for every raise.
+        private static readonly PropertyChangedEventArgs HistLumaPointsArgs = new(nameof(HistLumaPoints));
+        private static readonly PropertyChangedEventArgs HistRedPointsArgs = new(nameof(HistRedPoints));
+        private static readonly PropertyChangedEventArgs HistGreenPointsArgs = new(nameof(HistGreenPoints));
+        private static readonly PropertyChangedEventArgs HistBluePointsArgs = new(nameof(HistBluePoints));
         private int _frameProcessingBusy;
         private volatile bool _isRunning;
         private readonly SemaphoreSlim _sessionGate = new(1, 1);
@@ -209,6 +217,7 @@ namespace Fujify.ViewModels
             _cameraService = cameraService;
             _openInEditorCallback = openInEditorCallback;
             _closeCameraCallback = closeCameraCallback;
+            _applyPendingHistogramAction = ApplyPendingHistogram;
 
             BuildFilmOptions();
             RebuildRailOptions();
@@ -486,39 +495,12 @@ namespace Fujify.ViewModels
         private float _zoomRangeMin = 1.0f;
         private float _zoomRangeMax = 10.0f;
 
-        private Points _histLumaPoints = new();
-        public Points HistLumaPoints
-        {
-            get => _histLumaPoints;
-            private set
-            {
-                if (SetProperty(ref _histLumaPoints, value))
-                {
-                    HasHistogramData = value != null && value.Count > 0;
-                }
-            }
-        }
-
-        private Points _histRedPoints = new();
-        public Points HistRedPoints
-        {
-            get => _histRedPoints;
-            private set => SetProperty(ref _histRedPoints, value);
-        }
-
-        private Points _histGreenPoints = new();
-        public Points HistGreenPoints
-        {
-            get => _histGreenPoints;
-            private set => SetProperty(ref _histGreenPoints, value);
-        }
-
-        private Points _histBluePoints = new();
-        public Points HistBluePoints
-        {
-            get => _histBluePoints;
-            private set => SetProperty(ref _histBluePoints, value);
-        }
+        // The display keeps two collections per channel and swaps them, so each
+        // raise hands the binding a different reference without allocating one.
+        public Points HistLumaPoints => _histogramDisplay.Luma;
+        public Points HistRedPoints => _histogramDisplay.Red;
+        public Points HistGreenPoints => _histogramDisplay.Green;
+        public Points HistBluePoints => _histogramDisplay.Blue;
 
         private bool _hasHistogramData;
         /// <summary>True once a non-empty histogram point set has arrived from the CPU frame loop.
@@ -1986,7 +1968,7 @@ namespace Fujify.ViewModels
                 Interlocked.Exchange(ref _zoomFlushPending, 0);
                 IsStarting = true;
                 ViewfinderBitmap = null;
-                HistLumaPoints = new Points();
+                ResetHistogramOverlay();
                 StatusMessage = "Starting film camera...";
 
                 LoadSavedRecipes();
@@ -4025,8 +4007,14 @@ namespace Fujify.ViewModels
                         _gradedFrameBuf = new byte[workBytes];
                     }
 
-                    bool showHistogram = _showHistogram;
-                    PreviewHistogram? histogram = showHistogram ? _previewHistogram : null;
+                    bool showHistogram = Volatile.Read(ref _showHistogram);
+                    // Bin only when the next UI update is due: the pending slot already
+                    // holds a frame at most one throttle interval old, so a skipped
+                    // frame costs nothing visible.
+                    PreviewHistogram? histogram =
+                        showHistogram && _histogramPublisher.IsUpdateDue(Environment.TickCount64)
+                            ? _previewHistogram
+                            : null;
                     if (!CameraPreviewEngineRouter.TryApply(
                             _recipe.RenderingEngine, _fotufilmPreviewLut.Current,
                             _spektrafilmPreviewLut.Current,
@@ -4198,7 +4186,7 @@ namespace Fujify.ViewModels
         private void PublishHistogramIfDue()
         {
             if (!_histogramPublisher.TryStore(_previewHistogram, Environment.TickCount64)) return;
-            Dispatcher.UIThread.Post(ApplyPendingHistogram, DispatcherPriority.Render);
+            Dispatcher.UIThread.Post(_applyPendingHistogramAction, DispatcherPriority.Render);
         }
 
         /// <summary>
@@ -4208,28 +4196,31 @@ namespace Fujify.ViewModels
         /// </summary>
         private void ApplyPendingHistogram()
         {
-            if (!_histogramPublisher.TryTake(_histogramDisplay)) return;
-            if (!_isRunning || !_showHistogram) return;
-
-            HistLumaPoints = BuildMiniHistogram(_histogramDisplay.Luma);
-            HistRedPoints = BuildMiniHistogram(_histogramDisplay.R);
-            HistGreenPoints = BuildMiniHistogram(_histogramDisplay.G);
-            HistBluePoints = BuildMiniHistogram(_histogramDisplay.B);
+            if (!_histogramPublisher.TryTake(_histogramTake)) return;
+            if (!_isRunning || !Volatile.Read(ref _showHistogram)) return;
+            ApplyHistogramToOverlay(_histogramTake);
         }
 
-        private Points BuildMiniHistogram(int[] bins)
+        /// <summary>
+        /// UI-side overlay update: rebuilds the four channel polygons in place and
+        /// raises their cached change notifications. Also the headless seam the
+        /// allocation contract drives directly.
+        /// </summary>
+        internal void ApplyHistogramToOverlay(PreviewHistogram bins)
         {
-            const double w = 88.0;
-            const double h = 28.0;
-            CameraHistogramMath.BucketedHeights(bins, _histogramHeights.AsSpan());
-            var pts = new Points { new Point(0, h) };
-            for (int i = 0; i < _histogramHeights.Length; i++)
-            {
-                double x = i * w / (_histogramHeights.Length - 1);
-                pts.Add(new Point(x, h - _histogramHeights[i] * (h - 2.0)));
-            }
-            pts.Add(new Point(w, h));
-            return pts;
+            _histogramDisplay.Update(bins);
+            OnPropertyChanged(HistLumaPointsArgs);
+            OnPropertyChanged(HistRedPointsArgs);
+            OnPropertyChanged(HistGreenPointsArgs);
+            OnPropertyChanged(HistBluePointsArgs);
+            if (!_hasHistogramData) HasHistogramData = true;
+        }
+
+        /// <summary>Drops the previous session's histogram at start; the next bin set repopulates it.</summary>
+        private void ResetHistogramOverlay()
+        {
+            if (!_hasHistogramData) return;
+            HasHistogramData = false;
         }
 
         public void RefreshLutOptions()

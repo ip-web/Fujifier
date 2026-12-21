@@ -18,13 +18,15 @@
  */
 
 using System;
+using Avalonia;
 
 namespace Fujify.Services.Camera
 {
     /// <summary>
-    /// Caller-owned 256-bin RGBA histogram target for the camera preview
-    /// renderers. The renderers fill it from the finished (graded) preview and
-    /// never allocate: the buffers live with the owner and are reused per frame.
+    /// Caller-owned 256-bin histogram target (R, G, B and Rec.709 luma) for the
+    /// camera preview renderers. The renderers fill it from the finished
+    /// (graded) preview and never allocate: the buffers live with the owner and
+    /// are reused per frame.
     /// </summary>
     public sealed class PreviewHistogram
     {
@@ -84,6 +86,21 @@ namespace Fujify.Services.Camera
         }
 
         /// <summary>
+        /// Whether a UI post could be scheduled at <paramref name="nowMs"/>: none is
+        /// in flight and the rate limit has elapsed. The frame worker checks this
+        /// before binning, so a frame that could not be displayed skips the pass;
+        /// the pending slot then stays at most one interval old.
+        /// </summary>
+        public bool IsUpdateDue(long nowMs)
+        {
+            lock (_lock)
+            {
+                return !_postInFlight &&
+                    (_lastPostMs == long.MinValue || nowMs - _lastPostMs >= MinIntervalMs);
+            }
+        }
+
+        /// <summary>
         /// UI side: copies the latest pending bins into <paramref name="target"/> and
         /// releases the in-flight slot. Returns false when nothing is pending.
         /// </summary>
@@ -105,6 +122,67 @@ namespace Fujify.Services.Camera
                 _hasPending = false;
                 _postInFlight = false;
                 return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// UI-side presentation of the camera histogram: the four channel polygons
+    /// rebuilt in place and double-buffered, so an update always hands the
+    /// binding a different collection reference without allocating one (a
+    /// same-reference mutation would not invalidate the Polygon's geometry).
+    /// One bucket buffer is reused for every channel.
+    /// </summary>
+    public sealed class CameraHistogramDisplay
+    {
+        private const int Buckets = 44;
+        private const double Width = 88.0;
+        private const double Height = 28.0;
+        private const int PointCount = Buckets + 2;
+
+        private readonly Points[] _luma = { new(), new() };
+        private readonly Points[] _red = { new(), new() };
+        private readonly Points[] _green = { new(), new() };
+        private readonly Points[] _blue = { new(), new() };
+        private readonly double[] _heights = new double[Buckets];
+        private int _buffer;
+
+        public Points Luma => _luma[_buffer];
+        public Points Red => _red[_buffer];
+        public Points Green => _green[_buffer];
+        public Points Blue => _blue[_buffer];
+
+        /// <summary>
+        /// Rebuilds the hidden buffer from <paramref name="bins"/> and swaps it in.
+        /// After the first update each collection keeps its capacity, so an update
+        /// allocates nothing.
+        /// </summary>
+        public void Update(PreviewHistogram bins)
+        {
+            if (bins == null) return;
+            int next = _buffer ^ 1;
+            Fill(_luma[next], bins.Luma);
+            Fill(_red[next], bins.R);
+            Fill(_green[next], bins.G);
+            Fill(_blue[next], bins.B);
+            _buffer = next;
+        }
+
+        private void Fill(Points points, int[] bins)
+        {
+            CameraHistogramMath.BucketedHeights(bins, _heights.AsSpan());
+            if (points.Count != PointCount)
+            {
+                points.Clear();
+                points.Add(new Point(0, Height));
+                for (int i = 0; i < Buckets; i++) points.Add(default);
+                points.Add(new Point(Width, Height));
+            }
+
+            for (int i = 0; i < Buckets; i++)
+            {
+                double x = i * Width / (Buckets - 1);
+                points[i + 1] = new Point(x, Height - _heights[i] * (Height - 2.0));
             }
         }
     }
