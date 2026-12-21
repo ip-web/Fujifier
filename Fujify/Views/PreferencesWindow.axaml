@@ -136,95 +136,33 @@
 
                         <Separator Grid.Row="0" VerticalAlignment="Bottom" Height="1" Background="{DynamicResource AppEdgeBrush}" Margin="14,0,14,0"/>
 
-                        <!-- Navigation Tabs List -->
+                        <!-- Navigation Tabs List: one shared descriptor list (desktop and mobile) -->
                         <ScrollViewer Grid.Row="1" Margin="10,12,10,12" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="3">
-                                <!-- General -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsGeneralTabSelected}"
-                                        Command="{Binding SelectGeneralTabCommand}">
-                                    <Grid ColumnDefinitions="22,*">
-                                        <PathIcon Grid.Column="0" Data="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc General}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-
-                                <!-- Camera -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsCameraTabSelected}"
-                                        Command="{Binding SelectCameraTabCommand}">
-                                    <Grid ColumnDefinitions="22,*">
-                                        <PathIcon Grid.Column="0" Data="M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc CameraTab}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-
-                                <!-- Editor -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsEditorTabSelected}"
-                                        Command="{Binding SelectEditorTabCommand}">
-                                    <Grid ColumnDefinitions="22,*">
-                                        <PathIcon Grid.Column="0" Data="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc EditorTab}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-
-                                <!-- Performance -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsPerformanceTabSelected}"
-                                        Command="{Binding SelectPerformanceTabCommand}">
-                                    <Grid ColumnDefinitions="22,*">
-                                        <PathIcon Grid.Column="0" Data="M7 2v11h3v9l7-12h-4l4-8z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc Performance}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-
-                                <!-- File Handling -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsFileHandlingTabSelected}"
-                                        Command="{Binding SelectFileHandlingTabCommand}">
-                                    <Grid ColumnDefinitions="22,*">
-                                        <PathIcon Grid.Column="0" Data="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc FileHandling}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-
-                                <!-- Experimental / Capture One -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsExperimentalTabSelected}"
-                                        Command="{Binding SelectExperimentalTabCommand}">
-                                    <Grid ColumnDefinitions="22,*,Auto">
-                                        <PathIcon Grid.Column="0" Data="M19 19H5l4-7V5h6v7l4 7m-1.7-9l-3.3-5.8V4h-4v.2L6.7 10h10.6M12 2a1 1 0 0 1 1 1v1h-2V3a1 1 0 0 1 1-1z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc ExperimentalFeaturesTitle}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                        <Border Grid.Column="2" Background="#26FF9800" CornerRadius="3" Padding="4,1" VerticalAlignment="Center" Margin="4,0,0,0">
-                                            <TextBlock Text="EXP" FontSize="8" FontWeight="Bold" Foreground="#FFA726"/>
-                                        </Border>
-                                    </Grid>
-                                </Button>
-
-                                <!-- License & Plan -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsLicenseTabSelected}"
-                                        Command="{Binding SelectLicenseTabCommand}">
-                                    <Grid ColumnDefinitions="22,*,Auto">
-                                        <PathIcon Grid.Column="0" Data="M12.65 10C11.83 7.67 9.61 6 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6c2.61 0 4.83-1.67 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc LicenseAndPlan}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                        <Border Grid.Column="2" Background="{DynamicResource AppAccentBrush}" CornerRadius="3" Padding="4,1" IsVisible="{Binding IsPro}" VerticalAlignment="Center" Margin="4,0,0,0">
-                                            <TextBlock Text="PRO" FontSize="8" FontWeight="Bold" Foreground="#252332"/>
-                                        </Border>
-                                    </Grid>
-                                </Button>
-
-                                <!-- Updates -->
-                                <Button Classes="settings-tab" Classes.active="{Binding IsUpdatesTabSelected}"
-                                        Command="{Binding SelectUpdatesTabCommand}">
-                                    <Grid ColumnDefinitions="22,*">
-                                        <PathIcon Grid.Column="0" Data="M21 10.12h-6.78l2.74-2.74c-.95-.95-2.26-1.54-3.69-1.54-2.87 0-5.2 2.33-5.2 5.2s2.33 5.2 5.2 5.2c2.19 0 4.07-1.36 4.83-3.28l2.02.73C19.14 16.35 16.4 18.25 13.27 18.25 9.25 18.25 6 15 6 11s3.25-7.25 7.27-7.25c2.01 0 3.84.82 5.17 2.15L21 3.12v7z"
-                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="{loc:Loc Updates}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-                            </StackPanel>
+                            <ItemsControl ItemsSource="{Binding SettingsSections}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:PreferencesSection">
+                                        <Button Classes="settings-tab" Classes.active="{Binding IsSelected}"
+                                                Command="{Binding SelectCommand}" Margin="0,0,0,3">
+                                            <Grid ColumnDefinitions="22,*,Auto">
+                                                <PathIcon Grid.Column="0" Data="{Binding IconData}"
+                                                          Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="12" Margin="8,0,0,0"
+                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                <Border Grid.Column="2" Background="#26FF9800" CornerRadius="3" Padding="4,1"
+                                                        VerticalAlignment="Center" Margin="4,0,0,0"
+                                                        IsVisible="{Binding ShowExperimentalBadge}">
+                                                    <TextBlock Text="EXP" FontSize="8" FontWeight="Bold" Foreground="#FFA726"/>
+                                                </Border>
+                                                <Border Grid.Column="2" Background="{DynamicResource AppAccentBrush}" CornerRadius="3" Padding="4,1"
+                                                        VerticalAlignment="Center" Margin="4,0,0,0"
+                                                        IsVisible="{Binding ShowProBadge}">
+                                                    <TextBlock Text="PRO" FontSize="8" FontWeight="Bold" Foreground="#252332"/>
+                                                </Border>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </ScrollViewer>
 
                         <!-- Sidebar Footer: subtle version label -->

@@ -2129,7 +2129,7 @@ namespace Fujify.ViewModels
             }
         }
 
-        public void ShowPreferencesModal()
+        public void ShowPreferencesModal(string? sectionId = null)
         {
             void Action()
             {
@@ -2148,6 +2148,12 @@ namespace Fujify.ViewModels
                     RefreshCaptureOneModeState();
                     CloseModal();
                 };
+                // Deep links open the nested section directly; a normal open always
+                // starts on the section list, even after closing from a detail.
+                if (string.IsNullOrWhiteSpace(sectionId) || !Preferences.TryOpenSection(sectionId))
+                {
+                    Preferences.ResetSectionNavigation();
+                }
                 ModalTitle = "Settings";
                 ModalType = "Preferences";
                 IsMobileAddMenuOpen = false;
@@ -2748,9 +2754,11 @@ namespace Fujify.ViewModels
             // 1. If Preferences modal (Settings) or About modal is open, close it and return to main screen
             if (IsPreferencesModal || IsAboutModal)
             {
-                if (IsPreferencesModal && Preferences?.CloseCommand.CanExecute(null) == true)
+                if (IsPreferencesModal && Preferences != null)
                 {
-                    Preferences.CloseCommand.Execute(null);
+                    // One Back step: a section detail pops to the section list; only
+                    // the list step closes settings (with the usual Close semantics).
+                    Preferences.HandleBackNavigation();
                 }
                 else
                 {

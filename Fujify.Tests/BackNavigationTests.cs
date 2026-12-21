@@ -25,6 +25,44 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void HandleBackAction_InASettingsSection_PopsToTheListBeforeClosingPreferences()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.ShowPreferencesModal();
+            vm.Preferences!.OpenSection(PreferencesTab.Camera);
+
+            Assert.True(vm.IsPreferencesModal);
+            Assert.True(vm.Preferences.IsSectionDetailOpen);
+
+            Assert.True(vm.HandleBackAction());
+            Assert.True(vm.IsPreferencesModal, "Back from a section must return to the list, not close settings.");
+            Assert.False(vm.Preferences.IsSectionDetailOpen);
+
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.IsPreferencesModal);
+            Assert.False(vm.IsModalOpen);
+        }
+
+        [Fact]
+        public void ShowPreferencesModal_WithASectionId_LandsOnThatSection()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+
+            vm.ShowPreferencesModal("editor");
+
+            Assert.True(vm.IsPreferencesModal);
+            Assert.True(vm.Preferences!.IsSectionDetailOpen);
+            Assert.Equal(PreferencesTab.Editor, vm.Preferences.SelectedTab);
+            Assert.Equal(vm.Preferences.CurrentSectionTitle, vm.Preferences.HeaderTitle);
+
+            // A normal reopen always starts on the section list again.
+            vm.HandleBackAction();
+            vm.HandleBackAction();
+            vm.ShowPreferencesModal();
+            Assert.True(vm.Preferences.IsSectionListVisible);
+        }
+
+        [Fact]
         public void HandleBackAction_WhenAboutModalOpen_ClosesAboutAndReturnsTrue()
         {
             var vm = new MainViewModel(settingsService: new InMemorySettingsService());

@@ -466,10 +466,22 @@ namespace Fujify.Views
                 prefStack.Margin = new Avalonia.Thickness(16 + leftInset, 12, 16 + rightInset, _keyboardHeight > 0 ? 120 : 24);
             }
 
+            var prefListStack = this.FindControl<StackPanel>("PreferencesSectionListStack");
+            if (prefListStack != null)
+            {
+                prefListStack.Margin = new Avalonia.Thickness(16 + leftInset, 12, 16 + rightInset, _keyboardHeight > 0 ? 120 : 24);
+            }
+
             var prefScroll = this.FindControl<ScrollViewer>("PreferencesScrollViewer");
             if (prefScroll != null)
             {
                 prefScroll.Padding = new Avalonia.Thickness(0);
+            }
+
+            var prefListScroll = this.FindControl<ScrollViewer>("PreferencesSectionListScrollViewer");
+            if (prefListScroll != null)
+            {
+                prefListScroll.Padding = new Avalonia.Thickness(0);
             }
 
             var aboutHeader = this.FindControl<Border>("AboutHeaderBar");
