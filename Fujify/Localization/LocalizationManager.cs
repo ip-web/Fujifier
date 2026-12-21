@@ -850,6 +850,8 @@ namespace Fujify.Localization
                 ["CameraGalleryRefresh"] = "Refresh",
                 ["CameraGalleryClose"] = "Close",
                 ["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.",
+                ["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.",
+                ["LibraryScanningFolder"] = "Scanning {0}...",
                 ["CameraGalleryOpenInEditor"] = "Open in Editor",
                 ["CameraGalleryShare"] = "Share",
                 ["CameraGalleryBackToGrid"] = "Back to grid",
@@ -1360,6 +1362,8 @@ namespace Fujify.Localization
             fr["CameraGalleryRefresh"] = "Actualiser";
             fr["CameraGalleryClose"] = "Fermer";
             fr["CameraGalleryEmpty"] = "Aucune photo pour l'instant. Capturez avec l'appareil photo et elles apparaîtront ici.";
+            fr["CameraGalleryAccessDenied"] = "Impossible d'accéder au dossier de l'appareil photo. Vérifiez les autorisations de stockage dans les réglages du système.";
+            fr["LibraryScanningFolder"] = "Analyse de {0}...";
             fr["CameraGalleryOpenInEditor"] = "Ouvrir dans l'éditeur";
             fr["CameraGalleryShare"] = "Partager";
             fr["CameraGalleryBackToGrid"] = "Retour à la grille";
@@ -2113,6 +2117,8 @@ namespace Fujify.Localization
             es["CameraGalleryRefresh"] = "Actualizar";
             es["CameraGalleryClose"] = "Cerrar";
             es["CameraGalleryEmpty"] = "Aún no hay fotos. Captura con la cámara y aparecerán aquí.";
+            es["CameraGalleryAccessDenied"] = "No se puede acceder a la carpeta de la cámara. Comprueba los permisos de almacenamiento en los ajustes del sistema.";
+            es["LibraryScanningFolder"] = "Analizando {0}...";
             es["CameraGalleryOpenInEditor"] = "Abrir en el editor";
             es["CameraGalleryShare"] = "Compartir";
             es["CameraGalleryBackToGrid"] = "Volver a la cuadrícula";
@@ -2866,6 +2872,8 @@ namespace Fujify.Localization
             de["CameraGalleryRefresh"] = "Aktualisieren";
             de["CameraGalleryClose"] = "Schließen";
             de["CameraGalleryEmpty"] = "Noch keine Fotos. Nimm mit der Kamera auf, dann erscheinen sie hier.";
+            de["CameraGalleryAccessDenied"] = "Auf den Kameraordner kann nicht zugegriffen werden. Prüfe die Speicherberechtigungen in den Systemeinstellungen.";
+            de["LibraryScanningFolder"] = "{0} wird durchsucht...";
             de["CameraGalleryOpenInEditor"] = "Im Editor öffnen";
             de["CameraGalleryShare"] = "Teilen";
             de["CameraGalleryBackToGrid"] = "Zurück zum Raster";

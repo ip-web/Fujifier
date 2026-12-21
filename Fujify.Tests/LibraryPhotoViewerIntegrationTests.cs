@@ -611,9 +611,13 @@ public sealed class LibraryPhotoViewerIntegrationTests
         Assert.Contains("ViewportPinchSession", zoomSource, StringComparison.Ordinal);
         Assert.Contains("ViewportFrameMath", zoomSource, StringComparison.Ordinal);
 
-        string gallerySource = File.ReadAllText(Path.Combine(viewModels, "CameraGalleryViewModel.cs"));
-        Assert.Contains("PhotoViewerZoomState", gallerySource, StringComparison.Ordinal);
-        Assert.DoesNotContain("CameraGalleryZoom", gallerySource, StringComparison.Ordinal);
+        // Stage 2 removed the camera's own gallery: the camera now opens the scoped Library.
+        Assert.False(
+            File.Exists(Path.Combine(viewModels, "CameraGalleryViewModel.cs")),
+            "The camera gallery view model must stay deleted after the Library redirect.");
+        Assert.False(
+            File.Exists(Path.Combine(root!, "Fujify", "Views", "CameraGalleryView.axaml")),
+            "The camera gallery view must stay deleted after the Library redirect.");
 
         // The shared 6x cap has exactly one consumer outside its own definition: the viewer.
         string[] capConsumers = Directory

@@ -18,16 +18,14 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Fujify.Services;
-using Fujify.Services.Camera;
+using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 using Xunit;
 
@@ -62,15 +60,21 @@ public sealed class ThumbnailPlaceholderOwnershipTests
         Assert.True(stream.Length > 0);
     }
 
-    private static CameraGalleryItemViewModel CreateItem(string fileName)
+    private static LibraryViewModel CreateLibrary(IThumbnailService thumbnailService)
     {
-        string path = Path.Combine(Path.GetTempPath(), fileName);
-        return new CameraGalleryItemViewModel(new CameraCaptureEntry(
-            path,
-            CameraCaptureKind.Dng,
-            new DateTime(2024, 1, 1, 12, 0, 0, DateTimeKind.Utc),
-            4096,
-            Path.GetFileNameWithoutExtension(fileName)));
+        var library = new LibraryViewModel(
+            new NoopDialogService(),
+            thumbnailService,
+            new InMemorySettingsService(),
+            new PhotoCatalogService(customCatalogPath: null, persistToDisk: false),
+            new[] { ".raf", ".dng" },
+            ownerResolver: () => null,
+            openInConvert: _ => { },
+            openInEditor: _ => { })
+        {
+            UiDispatch = action => action()
+        };
+        return library;
     }
 
     [Fact]
@@ -94,11 +98,15 @@ public sealed class ThumbnailPlaceholderOwnershipTests
     }
 
     [Fact]
-    public void GalleryItemDispose_UsesTheOwnershipRule()
+    public void LibraryItemDispose_DropsItsReferenceWithoutDisposingTheSharedPlaceholder()
     {
         Bitmap placeholder = GetSharedPlaceholder();
-        CameraGalleryItemViewModel item = CreateItem("FUJI_20240101_120000_000_placeholder.dng");
+        var item = new LibraryPhotoItem(
+            Path.Combine(Path.GetTempPath(), "FUJI_20240101_120000_000_placeholder.dng"),
+            4096,
+            hasCatalogEdits: false);
         item.Thumbnail = placeholder;
+        Assert.True(item.HasThumbnail);
 
         item.Dispose();
 
@@ -108,21 +116,23 @@ public sealed class ThumbnailPlaceholderOwnershipTests
     }
 
     [Fact]
-    public async Task CancelledThumbnailLoad_DoesNotDisposeTheSharedPlaceholder()
+    public async Task CancelledLibraryThumbnailLoad_DoesNotDisposeTheSharedPlaceholder()
     {
         Bitmap placeholder = GetSharedPlaceholder();
         using var cts = new CancellationTokenSource();
         var thumbnailService = new CancellingThumbnailService(placeholder, cts);
-        var gallery = new CameraGalleryViewModel(thumbnailService: thumbnailService);
-        var items = new List<CameraGalleryItemViewModel>
-        {
-            CreateItem("FUJI_20240101_120001_000_cancelled.dng")
-        };
+        var library = CreateLibrary(thumbnailService);
+        var item = new LibraryPhotoItem(
+            Path.Combine(Path.GetTempPath(), "FUJI_20240101_120001_000_cancelled.dng"),
+            4096,
+            hasCatalogEdits: false);
+        library.FilteredPhotos.Add(item);
 
-        MethodInfo? load = typeof(CameraGalleryViewModel).GetMethod(
-            "LoadThumbnailsAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(load);
-        await Assert.IsAssignableFrom<Task>(load!.Invoke(gallery, new object[] { items, cts.Token }));
+        library.RequestThumbnail(item);
+        for (int i = 0; i < 400 && thumbnailService.GenerateCalls == 0; i++)
+        {
+            await Task.Delay(10);
+        }
 
         Assert.True(thumbnailService.GenerateCalls > 0);
         Assert.True(cts.IsCancellationRequested);

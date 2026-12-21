@@ -27,8 +27,8 @@ using Fujify.Services;
 namespace Fujify.ViewModels
 {
     /// <summary>
-    /// Full-screen photo viewer shared by the camera gallery and the Library catalog. It pages
-    /// through the host's ordered items (swipe, keyboard, buttons), decodes a viewer-sized
+    /// Full-screen photo viewer hosted by the Library catalog (and any screen implementing
+    /// <see cref="IPhotoViewerHost"/>). It pages through the host's ordered items (swipe, keyboard, buttons), decodes a viewer-sized
     /// preview, drives pinch/pan/double-tap zoom through <see cref="PhotoViewerZoomState"/>, and
     /// delegates delete, share and open-in-editor policy to the <see cref="IPhotoViewerHost"/>.
     /// </summary>

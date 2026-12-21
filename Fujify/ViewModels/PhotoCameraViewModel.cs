@@ -713,9 +713,10 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
-        /// Opens the in-app camera gallery owned by <see cref="MainViewModel"/>. That command
-        /// deactivates the camera (which stops the session) and shows the gallery; this VM only
-        /// closes the options sheet and forwards the request on the UI thread.
+        /// Opens the Library scoped to the camera capture folder (owned by
+        /// <see cref="MainViewModel"/>). That command deactivates the camera (which stops the
+        /// session) and shows the scoped Library; this VM only closes the options sheet and
+        /// forwards the request on the UI thread.
         /// </summary>
         private void OpenGallery()
         {

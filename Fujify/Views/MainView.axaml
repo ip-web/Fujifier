@@ -354,6 +354,14 @@
                                         <!-- Normal Header -->
                                         <Grid IsVisible="{Binding !IsMultiSelectMode}" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center" HorizontalAlignment="Stretch">
                                             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                <Button Command="{Binding Library.ExitScopeCommand}"
+                                                        IsVisible="{Binding Library.IsScopedView}"
+                                                        Classes="obsidian-icon" Width="30" Height="30" CornerRadius="15"
+                                                        AutomationProperties.Name="{loc:Loc Close}"
+                                                        ToolTip.Tip="{loc:Loc Close}">
+                                                    <PathIcon Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"
+                                                              Width="14" Height="14" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                </Button>
                                                 <Border Width="30" Height="30" CornerRadius="10"
                                                         Background="{DynamicResource AppAccentSoftBrush}"
                                                         BorderBrush="{DynamicResource AppBorderGlassBrush}" BorderThickness="1"
@@ -378,15 +386,15 @@
 
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" HorizontalAlignment="Right">
                                                 <Button Command="{Binding Library.AddFolderCommand}"
-                                                        IsVisible="{Binding ShowPhoneLibraryScreen}"
+                                                        IsVisible="{Binding ShowPhoneLibraryAddFolder}"
                                                         Classes="obsidian-primary" Height="34" Padding="13,0"
                                                         FontSize="11.5" Content="+ Folder"
                                                         ToolTip.Tip="Add folder to Library catalog"/>
 
-                                                <Button Command="{Binding Library.RefreshLibraryCommand}" AutomationProperties.Name="Refresh catalog folders"
+                                                <Button Command="{Binding Library.RefreshLibraryCommand}" AutomationProperties.Name="{Binding Library.RefreshToolTip}"
                                                         IsVisible="{Binding ShowPhoneLibraryScreen}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
-                                                        ToolTip.Tip="Refresh catalog folders">
+                                                        ToolTip.Tip="{Binding Library.RefreshToolTip}">
                                                     <PathIcon Data="M 21 12 a 9 9 0 1 1 -2.64 -6.36 L 21 8 M 21 3 v 5 h -5"
                                                               Width="14" Height="14" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                                 </Button>
@@ -4047,15 +4055,8 @@
                                DataContext="{Binding Camera}"
                                ZIndex="450"/>
 
-        <!-- FULL-SCREEN CAMERA GALLERY (phone and tablet), above all phone screens -->
-        <views:CameraGalleryView x:Name="MobileCameraGalleryView"
-                                 Grid.Row="1"
-                                 IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ShowCameraGallery}"
-                                 DataContext="{Binding CameraGallery}"
-                                 ZIndex="460"/>
-
-        <!-- FULL-SCREEN LIBRARY PHOTO VIEWER: the same shared viewer control as the camera gallery,
-             hosted once outside the phone/desktop split so both layouts get it. -->
+        <!-- FULL-SCREEN LIBRARY PHOTO VIEWER: the shared viewer control hosted once outside the
+             phone/desktop split so both layouts get it. -->
         <views:PhotoViewerView x:Name="LibraryPhotoViewerView"
                                Grid.Row="1"
                                IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Library.Viewer.IsOpen}"
