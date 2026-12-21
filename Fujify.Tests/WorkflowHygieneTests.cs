@@ -38,6 +38,9 @@ namespace Fujify.Tests
         private static readonly Regex UsesLine = new(@"^\s*(?:-\s*)?uses:\s*(?<target>\S+)", RegexOptions.Multiline);
         private static readonly Regex PinnedAction = new(@"^[^/\s]+/[^@\s]+@[0-9a-f]{40}$");
         private static readonly Regex JobKey = new(@"^  [A-Za-z0-9_-]+:[ \t]*$", RegexOptions.Multiline);
+        private static readonly Regex LineContinuation = new(@"\\[ \t]*\r?\n[ \t]*");
+        private static readonly Regex DotnetBuildOrPublish = new(@"\bdotnet\s+(?:build|publish)\b(?<arguments>[^\r\n&|;]*)", RegexOptions.Multiline);
+        private static readonly Regex TargetFrameworkArgument = new(@"(?:--framework|-f)\s+(?<tfm>[A-Za-z0-9][A-Za-z0-9._-]*)");
 
         [Fact]
         public void WorkflowActionsArePinnedToCommitShas()
@@ -168,6 +171,39 @@ namespace Fujify.Tests
             Assert.True(offenders.Count == 0, "Tabs in YAML indentation: " + string.Join(", ", offenders));
         }
 
+        [Fact]
+        public void WorkflowDotnetTargetFrameworksAreDeclaredByProjects()
+        {
+            string root = FindRepoRoot();
+            SortedSet<string> declared = DeclaredTargetFrameworks(root);
+            var occurrences = DotnetTargetFrameworks(root).ToList();
+
+            // Regression: six publish commands kept asking for net10.0 after
+            // the projects moved to net11.0, so those heads could not restore.
+            Assert.NotEmpty(occurrences);
+            var offenders = occurrences
+                .Where(occurrence => !declared.Contains(occurrence.Tfm))
+                .Select(occurrence => $"{occurrence.File}: -f {occurrence.Tfm}")
+                .ToList();
+            Assert.True(offenders.Count == 0,
+                "Workflow TFMs must match a project TargetFramework (" + string.Join(", ", declared) + "): " + string.Join(", ", offenders));
+        }
+
+        [Fact]
+        public void IosXcframeworkIsNotProducedOrFetched()
+        {
+            string root = FindRepoRoot();
+            foreach (string workflow in WorkflowFiles(root))
+            {
+                // Fujify.iOS links the device and simulator .a files as
+                // NativeReference; nothing consumes an xcframework.
+                Assert.DoesNotContain("xcframework", File.ReadAllText(workflow), StringComparison.OrdinalIgnoreCase);
+            }
+
+            string fetch = File.ReadAllText(Path.Combine(root, "scripts", "fetch-greycard-ci-artifacts.ps1"));
+            Assert.DoesNotContain("xcframework", fetch, StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string ReadWorkflow(string root, string fileName)
         {
             return File.ReadAllText(Path.Combine(root, ".github", "workflows", fileName));
@@ -189,6 +225,45 @@ namespace Fujify.Tests
             XElement? node = document.Descendants("TargetFramework").FirstOrDefault();
             Assert.True(node != null, $"{Path.GetFileName(projectPath)} does not set TargetFramework");
             return node!.Value.Trim();
+        }
+
+        private static IEnumerable<(string File, string Tfm)> DotnetTargetFrameworks(string root)
+        {
+            foreach (string workflow in WorkflowFiles(root))
+            {
+                // Join bash line continuations so a -f on a wrapped line still
+                // belongs to its dotnet command.
+                string text = LineContinuation.Replace(File.ReadAllText(workflow), " ");
+                foreach (Match command in DotnetBuildOrPublish.Matches(text))
+                {
+                    foreach (Match flag in TargetFrameworkArgument.Matches(command.Groups["arguments"].Value))
+                    {
+                        yield return (Path.GetFileName(workflow), flag.Groups["tfm"].Value);
+                    }
+                }
+            }
+        }
+
+        private static SortedSet<string> DeclaredTargetFrameworks(string root)
+        {
+            var declared = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string project in Directory.EnumerateFiles(root, "*.csproj", SearchOption.AllDirectories))
+            {
+                XDocument document = XDocument.Load(project);
+                IEnumerable<XElement> nodes = document.Descendants()
+                    .Where(element => element.Name.LocalName is "TargetFramework" or "TargetFrameworks");
+                foreach (string tfm in nodes.SelectMany(node => node.Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
+                {
+                    // Skip MSBuild expressions like $(Foo): only literal TFMs can match a workflow flag.
+                    if (!tfm.Contains("$(", StringComparison.Ordinal))
+                    {
+                        declared.Add(tfm);
+                    }
+                }
+            }
+
+            Assert.NotEmpty(declared);
+            return declared;
         }
 
         private static IEnumerable<string> WorkflowFiles(string root)
