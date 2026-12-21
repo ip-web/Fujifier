@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using Fujify.Services.Camera;
 using Fujify.Services.Camera.Fotufilm;
 using Xunit;
 
@@ -178,11 +179,11 @@ namespace Fujify.Tests
             var lut = new FotufilmPreviewLut("affine", "{}", false, BuildAffineCube(N));
             byte[] src = Pattern(4, 4, invertPixel: -1);
             byte[] dst = new byte[src.Length];
-            var bins = new int[256];
-            new FotufilmPreviewRenderer().ApplyToPreviewBgra(src, 4, 4, dst, lut, bins);
+            var histogram = new PreviewHistogram();
+            new FotufilmPreviewRenderer().ApplyToPreviewBgra(src, 4, 4, dst, lut, histogram);
 
             int sum = 0;
-            foreach (int count in bins) sum += count;
+            foreach (int count in histogram.Luma) sum += count;
             Assert.Equal(16, sum);
         }
 

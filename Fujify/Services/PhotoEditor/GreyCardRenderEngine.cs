@@ -1977,22 +1977,7 @@ namespace Fujify.Services.PhotoEditor
                     Math.Max(1, (int)Math.Round(sourceH * scale)));
         }
 
-        internal static HistogramData BuildHistogram(byte[] bgra)
-        {
-            var luma = new int[256];
-            var r = new int[256];
-            var g = new int[256];
-            var b = new int[256];
-            for (int i = 0; i < bgra.Length; i += 4)
-            {
-                b[bgra[i]]++;
-                g[bgra[i + 1]]++;
-                r[bgra[i + 2]]++;
-                int l = (int)(0.2126 * bgra[i + 2] + 0.7152 * bgra[i + 1] + 0.0722 * bgra[i] + 0.5);
-                luma[Math.Clamp(l, 0, 255)]++;
-            }
-            return new HistogramData(luma, r, g, b);
-        }
+        internal static HistogramData BuildHistogram(byte[] bgra) => HistogramMath.Build(bgra);
 
         private void ThrowIfUnavailable()
         {

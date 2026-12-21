@@ -101,6 +101,7 @@ namespace Fujify.ViewModels
         };
 
         private const int MaxBurstFrameCap = 8;
+        private const int MiniHistogramBuckets = 44;
 
         private readonly OfficialLutService _lutService;
         private readonly PhotoCatalogService _catalogService;
@@ -128,7 +129,10 @@ namespace Fujify.ViewModels
         private byte[]? _gradedFrameBuf;
         private readonly WriteableBitmap?[] _viewfinderPool = new WriteableBitmap?[2];
         private int _viewfinderPoolIdx;
-        private readonly int[] _histBins = new int[256];
+        private readonly PreviewHistogram _previewHistogram = new();
+        private readonly PreviewHistogram _histogramDisplay = new();
+        private readonly CameraHistogramPublisher _histogramPublisher = new();
+        private readonly double[] _histogramHeights = new double[MiniHistogramBuckets];
         private int _frameProcessingBusy;
         private volatile bool _isRunning;
         private readonly SemaphoreSlim _sessionGate = new(1, 1);
@@ -493,6 +497,27 @@ namespace Fujify.ViewModels
                     HasHistogramData = value != null && value.Count > 0;
                 }
             }
+        }
+
+        private Points _histRedPoints = new();
+        public Points HistRedPoints
+        {
+            get => _histRedPoints;
+            private set => SetProperty(ref _histRedPoints, value);
+        }
+
+        private Points _histGreenPoints = new();
+        public Points HistGreenPoints
+        {
+            get => _histGreenPoints;
+            private set => SetProperty(ref _histGreenPoints, value);
+        }
+
+        private Points _histBluePoints = new();
+        public Points HistBluePoints
+        {
+            get => _histBluePoints;
+            private set => SetProperty(ref _histBluePoints, value);
         }
 
         private bool _hasHistogramData;
@@ -4001,7 +4026,7 @@ namespace Fujify.ViewModels
                     }
 
                     bool showHistogram = _showHistogram;
-                    int[]? histogram = showHistogram ? _histBins : null;
+                    PreviewHistogram? histogram = showHistogram ? _previewHistogram : null;
                     if (!CameraPreviewEngineRouter.TryApply(
                             _recipe.RenderingEngine, _fotufilmPreviewLut.Current,
                             _spektrafilmPreviewLut.Current,
@@ -4011,7 +4036,7 @@ namespace Fujify.ViewModels
                         _previewRenderer.ApplyToPreviewBgra(
                             gradedSource, workWidth, workHeight, _gradedFrameBuf, histogram, dither: true);
                     }
-                    Points? histPoints = showHistogram ? BuildMiniHistogram(_histBins) : null;
+                    if (histogram != null) PublishHistogramIfDue();
 
                     // Geometry only: centre-crop the graded preview to the capture aspect so the
                     // CPU viewfinder framing matches the still. The HUD applies the same crop to
@@ -4072,7 +4097,6 @@ namespace Fujify.ViewModels
                             ViewfinderBitmap = wb;
                             PreviewFrameWidth = workWidth;
                             PreviewFrameHeight = workHeight;
-                            if (histPoints != null) HistLumaPoints = histPoints;
                         }
                         catch
                         {
@@ -4165,17 +4189,44 @@ namespace Fujify.ViewModels
             });
         }
 
-        private static Points BuildMiniHistogram(int[] bins)
+        /// <summary>
+        /// Frame-worker side of the histogram handoff: stores the newest bins and,
+        /// at most once per <see cref="CameraHistogramPublisher.MinIntervalMs"/>,
+        /// schedules one UI post. The slot is latest-wins, so a slow UI thread
+        /// never builds a backlog.
+        /// </summary>
+        private void PublishHistogramIfDue()
+        {
+            if (!_histogramPublisher.TryStore(_previewHistogram, Environment.TickCount64)) return;
+            Dispatcher.UIThread.Post(ApplyPendingHistogram, DispatcherPriority.Render);
+        }
+
+        /// <summary>
+        /// UI side of the histogram handoff: rebuilds the four channel polygons from
+        /// the latest pending bins. Always takes the pending slot so the in-flight
+        /// flag is released even when the camera or the overlay has gone away.
+        /// </summary>
+        private void ApplyPendingHistogram()
+        {
+            if (!_histogramPublisher.TryTake(_histogramDisplay)) return;
+            if (!_isRunning || !_showHistogram) return;
+
+            HistLumaPoints = BuildMiniHistogram(_histogramDisplay.Luma);
+            HistRedPoints = BuildMiniHistogram(_histogramDisplay.R);
+            HistGreenPoints = BuildMiniHistogram(_histogramDisplay.G);
+            HistBluePoints = BuildMiniHistogram(_histogramDisplay.B);
+        }
+
+        private Points BuildMiniHistogram(int[] bins)
         {
             const double w = 88.0;
             const double h = 28.0;
-            const int buckets = 44;
-            double[] heights = CameraHistogramMath.BucketedHeights(bins, buckets);
+            CameraHistogramMath.BucketedHeights(bins, _histogramHeights.AsSpan());
             var pts = new Points { new Point(0, h) };
-            for (int i = 0; i < buckets; i++)
+            for (int i = 0; i < _histogramHeights.Length; i++)
             {
-                double x = i * w / (buckets - 1);
-                pts.Add(new Point(x, h - heights[i] * (h - 2.0)));
+                double x = i * w / (_histogramHeights.Length - 1);
+                pts.Add(new Point(x, h - _histogramHeights[i] * (h - 2.0)));
             }
             pts.Add(new Point(w, h));
             return pts;
