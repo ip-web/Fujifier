@@ -49,7 +49,7 @@ if (-not (Test-Path $greycardArm64)) {
     throw "GreyCard is the only editor engine, but $greycardArm64 is missing. Build it with scripts/build-greycard-ffi.ps1 -RuntimeIdentifier win-arm64."
 }
 
-# 2. Publish .NET 10 ARM64 App
+# 2. Publish .NET 11 ARM64 App
 Write-Host "Publishing .NET application for win-arm64..." -ForegroundColor Cyan
 & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net11.0 -r win-arm64 --self-contained true -o $publishDir
 
