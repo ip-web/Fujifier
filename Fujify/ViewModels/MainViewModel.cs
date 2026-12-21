@@ -125,6 +125,7 @@ namespace Fujify.ViewModels
                 ownerResolver: () => OwnerWindow,
                 openInConvert: paths =>
                 {
+                    LeaveCameraLibraryScope();
                     IsCameraActive = false;
                     if (IsPhoneLayout)
                     {
@@ -135,6 +136,7 @@ namespace Fujify.ViewModels
                 },
                 openInEditor: paths =>
                 {
+                    LeaveCameraLibraryScope();
                     IsCameraActive = false;
                     if (IsPhoneLayout)
                     {
@@ -162,6 +164,12 @@ namespace Fujify.ViewModels
             SelectLibraryModeCommand = new RelayCommand(() =>
             {
                 IsCameraActive = false;
+                if (Library.IsScopedView)
+                {
+                    // The Library tab is the direct route back to the catalog root.
+                    LeaveCameraLibraryScope();
+                    Library.EnsureLoaded();
+                }
                 IsLibraryOpen = true;
             });
             Camera = new PhotoCameraViewModel(
@@ -194,6 +202,7 @@ namespace Fujify.ViewModels
             }
             SelectBatchModeCommand = new RelayCommand(() =>
             {
+                LeaveCameraLibraryScope();
                 IsCameraActive = false;
                 if (IsPhoneLayout)
                 {
@@ -203,6 +212,7 @@ namespace Fujify.ViewModels
             });
             SelectEditorModeCommand = new RelayCommand(() =>
             {
+                LeaveCameraLibraryScope();
                 IsCameraActive = false;
                 if (IsPhoneLayout)
                 {
@@ -220,6 +230,7 @@ namespace Fujify.ViewModels
                 var target = item ?? SelectedFile;
                 if (target != null && !string.IsNullOrWhiteSpace(target.FilePath))
                 {
+                    LeaveCameraLibraryScope();
                     IsCameraActive = false;
                     if (IsPhoneLayout)
                     {
@@ -459,6 +470,7 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(SuffixPreview));
                 OnPropertyChanged(nameof(SubfolderPreview));
                 OnPropertyChanged(nameof(ActiveStep));
+                Library.NotifyLanguageChanged();
                 foreach (var file in Files)
                 {
                     file.NotifyLanguageChanged();
@@ -2676,6 +2688,28 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
+        /// Leaves the camera-scoped Library without reopening the camera (Editor, Convert or the
+        /// Library tab). Clears the return-to-camera flag on every layout, not only phones.
+        /// </summary>
+        private void LeaveCameraLibraryScope()
+        {
+            _libraryReturnsToCamera = false;
+            if (!Library.IsScopedView)
+            {
+                return;
+            }
+
+            if (IsLibraryOpen)
+            {
+                IsLibraryOpen = false;
+            }
+            else
+            {
+                Library.CloseScope();
+            }
+        }
+
+        /// <summary>
         /// Handles back button or back gesture navigation (Android/mobile).
         /// Returns true if an open view/modal/drawer was handled (closed);
         /// returns false if already on the root main screen and ready for exit confirmation.
@@ -2689,8 +2723,8 @@ namespace Fujify.ViewModels
                 return true;
             }
 
-            // 0.1 A confirmation dialog sits above every screen (including the camera gallery
-            // and the Library viewer): Back must dismiss it, not the screen underneath.
+            // 0.1 A confirmation dialog sits above every screen (including the Library
+            // viewer): Back must dismiss it, not the screen underneath.
             if (IsConfirmationModal)
             {
                 ResolveConfirmation(false);

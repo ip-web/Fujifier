@@ -177,7 +177,7 @@
                            TextWrapping="Wrap" TextAlignment="Center" Margin="16"
                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
 
-                <ScrollViewer IsVisible="{Binding HasPhotos}" Padding="10,8"
+                <ScrollViewer x:Name="DesktopLibraryScrollViewer" IsVisible="{Binding HasPhotos}" Padding="10,8"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ItemsRepeater x:Name="DesktopLibraryItemsControl" ItemsSource="{Binding FilteredPhotos}" HorizontalAlignment="Stretch">
                         <ItemsRepeater.Layout>
@@ -190,6 +190,9 @@
                                 <Border Classes="lib-photo"
                                         Classes.selected="{Binding IsSelected}"
                                         PointerPressed="LibraryPhoto_PointerPressed"
+                                        PointerMoved="LibraryPhoto_PointerMoved"
+                                        PointerReleased="LibraryPhoto_PointerReleased"
+                                        PointerCaptureLost="LibraryPhoto_PointerCaptureLost"
                                         DoubleTapped="LibraryPhoto_DoubleTapped"
                                         Padding="5">
                                     <Border.ContextMenu>
@@ -214,7 +217,17 @@
                                     <StackPanel Spacing="4">
                                         <Grid Height="72">
                                             <Border CornerRadius="6" ClipToBounds="True" Background="{DynamicResource AppSurfaceBrush}">
-                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                                <Panel>
+                                                    <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
+                                                           IsVisible="{Binding HasThumbnail}"/>
+                                                    <StackPanel IsVisible="{Binding HasNoThumbnail}" Spacing="3"
+                                                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                        <PathIcon Width="18" Height="18" Foreground="#66F2F2F8"
+                                                                  Data="M 9 2 L 7.17 4 H 4 c -1.1 0 -2 .9 -2 2 v 12 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 6 c 0 -1.1 -.9 -2 -2 -2 h -3.17 L 15 2 H 9 z m 3 15 c -2.76 0 -5 -2.24 -5 -5 s 2.24 -5 5 -5 s 5 2.24 5 5 s -2.24 5 -5 5 z"/>
+                                                        <TextBlock Text="{loc:Loc CameraGalleryNoPreview}" FontSize="8"
+                                                                   Foreground="#66F2F2F8" HorizontalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Panel>
                                             </Border>
                                             <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3"
                                                     Background="#AA000000" CornerRadius="4" Padding="4,1">
@@ -243,20 +256,43 @@
             <Border Grid.Row="4" Padding="10,9" CornerRadius="0,0,22,22"
                     BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,1,0,0"
                     Background="{DynamicResource AppFooterBrush}">
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
-                    <Button Grid.Column="0" Classes="secondary"
-                            Command="{Binding OpenSelectedInConvertCommand}"
-                            Height="32" CornerRadius="16" HorizontalAlignment="Stretch"
-                            FontSize="10.5" FontWeight="SemiBold"
-                            ToolTip.Tip="Open selected (or folder) photos for batch conversion"
-                            Content="{Binding OpenInConvertLabel}"/>
-                    <Button Grid.Column="1" Classes="primary"
-                            Command="{Binding OpenSelectedInEditorCommand}"
-                            Height="32" CornerRadius="16" HorizontalAlignment="Stretch"
-                            FontSize="10.5" FontWeight="SemiBold"
-                            ToolTip.Tip="Open selected (or folder) photos in Photo Editor"
-                            Content="{Binding OpenInEditorLabel}"/>
-                </Grid>
+                <StackPanel Spacing="6">
+                    <!-- Camera-scope selection actions on tablet/desktop layouts, matching the
+                         phone action row and the deleted camera gallery's selection bar. -->
+                    <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="6"
+                          IsVisible="{Binding ShowCameraSelectionActions}">
+                        <Button Grid.Column="0" Classes="secondary"
+                                Command="{Binding SelectAllPhotosCommand}"
+                                Height="30" CornerRadius="15" FontSize="10"
+                                Content="{loc:Loc SelectAll}"/>
+                        <Button Grid.Column="1" Classes="secondary"
+                                Command="{Binding ShareSelectedCommand}"
+                                Height="30" CornerRadius="15" FontSize="10"
+                                Content="{loc:Loc CameraGalleryShare}"/>
+                        <Button Grid.Column="2" Classes="secondary"
+                                Command="{Binding DeleteSelectedCommand}"
+                                Height="30" CornerRadius="15" FontSize="10"
+                                Content="{loc:Loc Delete}"/>
+                        <Button Grid.Column="3" Classes="secondary"
+                                Command="{Binding ClearSelectionCommand}"
+                                Height="30" CornerRadius="15" FontSize="10"
+                                Content="{loc:Loc Cancel}"/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                        <Button Grid.Column="0" Classes="secondary"
+                                Command="{Binding OpenSelectedInConvertCommand}"
+                                Height="32" CornerRadius="16" HorizontalAlignment="Stretch"
+                                FontSize="10.5" FontWeight="SemiBold"
+                                ToolTip.Tip="Open selected (or folder) photos for batch conversion"
+                                Content="{Binding OpenInConvertLabel}"/>
+                        <Button Grid.Column="1" Classes="primary"
+                                Command="{Binding OpenSelectedInEditorCommand}"
+                                Height="32" CornerRadius="16" HorizontalAlignment="Stretch"
+                                FontSize="10.5" FontWeight="SemiBold"
+                                ToolTip.Tip="Open selected (or folder) photos in Photo Editor"
+                                Content="{Binding OpenInEditorLabel}"/>
+                    </Grid>
+                </StackPanel>
             </Border>
         </Grid>
         <Border CornerRadius="23" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" IsHitTestVisible="False"/>
@@ -305,7 +341,9 @@
                             <Border Classes="mobile-lib-tile"
                                     Classes.selected="{Binding IsSelected}"
                                     PointerPressed="LibraryPhoto_PointerPressed"
+                                    PointerMoved="LibraryPhoto_PointerMoved"
                                     PointerReleased="LibraryPhoto_PointerReleased"
+                                    PointerCaptureLost="LibraryPhoto_PointerCaptureLost"
                                     DoubleTapped="LibraryPhoto_DoubleTapped"
                                     Cursor="Hand">
                                 <Border.ContextMenu>
@@ -329,7 +367,17 @@
                                 </Border.ContextMenu>
                                 <Grid>
                                     <Border CornerRadius="13" ClipToBounds="True" Background="{DynamicResource AppSurfaceBrush}">
-                                        <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                        <Panel>
+                                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
+                                                   IsVisible="{Binding HasThumbnail}"/>
+                                            <StackPanel IsVisible="{Binding HasNoThumbnail}" Spacing="4"
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <PathIcon Width="22" Height="22" Foreground="#66F2F2F8"
+                                                          Data="M 9 2 L 7.17 4 H 4 c -1.1 0 -2 .9 -2 2 v 12 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 6 c 0 -1.1 -.9 -2 -2 -2 h -3.17 L 15 2 H 9 z m 3 15 c -2.76 0 -5 -2.24 -5 -5 s 2.24 -5 5 -5 s 5 2.24 5 5 s -2.24 5 -5 5 z"/>
+                                                <TextBlock Text="{loc:Loc CameraGalleryNoPreview}" FontSize="9"
+                                                           Foreground="#66F2F2F8" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Panel>
                                     </Border>
 
                                     <!-- Format Badge (Bottom-Left) -->

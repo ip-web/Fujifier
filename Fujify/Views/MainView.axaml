@@ -4064,8 +4064,8 @@
                                DataContext="{Binding Camera}"
                                ZIndex="450"/>
 
-        <!-- FULL-SCREEN LIBRARY PHOTO VIEWER: the same shared viewer control as the camera gallery,
-             hosted once outside the phone/desktop split so both layouts get it. -->
+        <!-- FULL-SCREEN LIBRARY PHOTO VIEWER: the shared viewer control hosted once outside the
+             phone/desktop split so both layouts get it. -->
         <views:PhotoViewerView x:Name="LibraryPhotoViewerView"
                                Grid.Row="1"
                                IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Library.Viewer.IsOpen}"

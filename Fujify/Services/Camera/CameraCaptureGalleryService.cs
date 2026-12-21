@@ -45,34 +45,14 @@ namespace Fujify.Services.Camera
         int? PixelHeight = null);
 
     /// <summary>
-    /// Lists the JPEG / DNG / MP4 files written by <c>PhotoCameraViewModel</c> into the platform staging
-    /// directory. The camera writes flat files there (no subdirectories), so enumeration is non-recursive
-    /// and only names starting with <see cref="FileNamePrefix"/> are considered.
+    /// Classifies and sorts the JPEG / DNG / MP4 files written by <c>PhotoCameraViewModel</c>
+    /// into the platform staging directory. The camera writes flat files there (no
+    /// subdirectories), so callers enumerate non-recursively; <see cref="FilterAndSort"/> keeps
+    /// camera outputs and reads their header metadata.
     /// </summary>
-    public sealed class CameraCaptureGalleryService
+    public static class CameraCaptureGalleryService
     {
         public const string FileNamePrefix = "FUJI_";
-
-        private readonly string? _directory;
-
-        public CameraCaptureGalleryService(string? directory = null)
-        {
-            _directory = string.IsNullOrWhiteSpace(directory) ? null : directory;
-        }
-
-        /// <summary>
-        /// Resolves the directory to scan. An explicit constructor directory wins (used by tests); otherwise the
-        /// platform staging resolver is used, matching the camera capture path.
-        /// </summary>
-        public string ResolveDirectory()
-        {
-            if (!string.IsNullOrWhiteSpace(_directory))
-            {
-                return _directory;
-            }
-
-            return TryResolveCaptureDirectory() ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
-        }
 
         /// <summary>
         /// Resolves the platform capture directory through the single staging seam.
@@ -100,32 +80,15 @@ namespace Fujify.Services.Camera
             }
         }
 
-        /// <summary>Returns the capture entries newest-first. Missing directories and unreadable files are skipped.</summary>
-        public IReadOnlyList<CameraCaptureEntry> GetCaptures()
-        {
-            try
-            {
-                string directory = ResolveDirectory();
-                if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
-                {
-                    return Array.Empty<CameraCaptureEntry>();
-                }
-
-                var info = new DirectoryInfo(directory);
-                return FilterAndSort(info.EnumerateFiles("*", SearchOption.TopDirectoryOnly));
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[CameraGallery] Failed to enumerate captures: {ex.Message}");
-                return Array.Empty<CameraCaptureEntry>();
-            }
-        }
-
         /// <summary>
-        /// Prunes files that are not camera outputs (prefix, extension, missing/unreadable) and sorts the
-        /// remaining entries newest-first. Pure and file-system read-only, so it is safe to unit test.
+        /// Prunes files that are not camera outputs (optional prefix, extension, missing/unreadable)
+        /// and sorts the remaining entries newest-first. Pure and file-system read-only, so it is
+        /// safe to unit test. The camera scope lists every camera media type in its folder and
+        /// passes <paramref name="requireFileNamePrefix"/> false; the delete path still checks the
+        /// prefix on the item.
         /// </summary>
-        public static IReadOnlyList<CameraCaptureEntry> FilterAndSort(IEnumerable<FileInfo>? files)
+        public static IReadOnlyList<CameraCaptureEntry> FilterAndSort(
+            IEnumerable<FileInfo>? files, bool requireFileNamePrefix = true)
         {
             if (files == null)
             {
@@ -142,7 +105,8 @@ namespace Fujify.Services.Camera
 
                 try
                 {
-                    if (!file.Name.StartsWith(FileNamePrefix, StringComparison.OrdinalIgnoreCase))
+                    if (requireFileNamePrefix
+                        && !file.Name.StartsWith(FileNamePrefix, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }

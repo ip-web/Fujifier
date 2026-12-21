@@ -477,6 +477,7 @@ namespace Fujify.Localization
             dict["CameraGalleryClose"] = "Close";
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
             dict["CameraGalleryAccessDenied"] = "Cannot access the camera folder. Check storage permissions in system settings.";
+            dict["LibraryScanningFolder"] = "Scanning {0}...";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
             dict["CameraGalleryBackToGrid"] = "Torna alla griglia";

@@ -25,8 +25,8 @@ using Avalonia.Media.Imaging;
 namespace Fujify.ViewModels
 {
     /// <summary>
-    /// One photo the shared full-screen viewer can show. Both the camera gallery items and
-    /// the Library catalog items implement it, so the viewer works against either data model
+    /// One photo the shared full-screen viewer can show. The Library catalog items implement
+    /// it (as can any future camera surface), so the viewer works against the data model
     /// without owning or duplicating it.
     /// </summary>
     public interface IPhotoViewerItem

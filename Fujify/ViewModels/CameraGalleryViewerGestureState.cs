@@ -23,7 +23,7 @@ using Avalonia;
 namespace Fujify.ViewModels
 {
     /// <summary>
-    /// Pure gesture bookkeeping for the full-screen camera gallery viewer. The view feeds pointer
+    /// Pure gesture bookkeeping for the shared full-screen photo viewer. The view feeds pointer
     /// presses, moves and pinch transitions here so the rule that a pinch consumes the whole
     /// multi-finger gesture can be tested without a visual tree.
     /// </summary>

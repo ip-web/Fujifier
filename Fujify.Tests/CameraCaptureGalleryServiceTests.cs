@@ -101,64 +101,6 @@ public sealed class CameraCaptureGalleryServiceTests : IDisposable
         Assert.Equal(100, entries[2].FileSizeBytes);
     }
 
-    [Fact]
-    public void GetCaptures_MissingDirectory_ReturnsEmpty()
-    {
-        string missing = Path.Combine(_tempDirectory, "does-not-exist");
-        var service = new CameraCaptureGalleryService(missing);
-
-        var entries = service.GetCaptures();
-
-        Assert.Empty(entries);
-    }
-
-    [Fact]
-    public void GetCaptures_EnumeratesOnlyTopLevelFujiOutputs()
-    {
-        CreateCapture("FUJI_20240101_120000_000_classic_chrome.jpg", new DateTime(2024, 1, 1, 12, 0, 0, DateTimeKind.Utc));
-        CreateCapture("FUJI_20240102_120000_000_classic_chrome_stack.dng", new DateTime(2024, 1, 2, 12, 0, 0, DateTimeKind.Utc));
-
-        string nestedFolder = Path.Combine(_tempDirectory, "nested");
-        Directory.CreateDirectory(nestedFolder);
-        CreateCapture(Path.Combine("nested", "FUJI_20240103_120000_000_nested.jpg"), new DateTime(2024, 1, 3, 12, 0, 0, DateTimeKind.Utc));
-
-        var service = new CameraCaptureGalleryService(_tempDirectory);
-
-        var entries = service.GetCaptures();
-
-        Assert.Equal(2, entries.Count);
-        Assert.Equal("FUJI_20240102_120000_000_classic_chrome_stack", entries[0].DisplayName);
-        Assert.Equal("FUJI_20240101_120000_000_classic_chrome", entries[1].DisplayName);
-    }
-
-    [Fact]
-    public void GetCaptures_DefaultServiceReadsResolverDocumentsDirectoryNotCache()
-    {
-        string documents = Path.Combine(_tempDirectory, "documents");
-        string cache = Path.Combine(_tempDirectory, "cache");
-        Directory.CreateDirectory(documents);
-        Directory.CreateDirectory(cache);
-        File.WriteAllText(Path.Combine(documents, "FUJI_20240101_120000_000_classic_chrome.jpg"), "documents");
-        File.WriteAllText(Path.Combine(cache, "FUJI_20240102_120000_000_acros.dng"), "cache");
-
-        Func<string>? previous = DialogService.PlatformStagingDirectoryResolver;
-        try
-        {
-            DialogService.PlatformStagingDirectoryResolver = () => documents;
-
-            var entries = new CameraCaptureGalleryService().GetCaptures();
-
-            var entry = Assert.Single(entries);
-            Assert.Equal(Path.Combine(documents, "FUJI_20240101_120000_000_classic_chrome.jpg"), entry.FilePath);
-            Assert.Equal(CameraCaptureKind.Jpeg, entry.Kind);
-            Assert.True(File.Exists(Path.Combine(cache, "FUJI_20240102_120000_000_acros.dng")));
-        }
-        finally
-        {
-            DialogService.PlatformStagingDirectoryResolver = previous;
-        }
-    }
-
     [Theory]
     [InlineData("FUJI_20240101_120000_000_x.jpg", CameraCaptureKind.Jpeg)]
     [InlineData("FUJI_20240101_120000_000_x.jpeg", CameraCaptureKind.Jpeg)]

@@ -23,9 +23,13 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Windows.Input;
 using System.Xml;
 using System.Xml.Linq;
+using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using CommunityToolkit.Mvvm.Input;
+using Fujify.Common;
 using Fujify.Localization;
 using Fujify.Services;
 using Fujify.Services.Camera;
@@ -108,21 +112,96 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         return vm;
     }
 
-    private static LibraryViewModel CreateLibrary(IThumbnailService? thumbnailService = null)
+    private static LibraryViewModel CreateLibrary(
+        IThumbnailService? thumbnailService = null,
+        IDialogService? dialogService = null,
+        Action<IReadOnlyList<string>>? openInEditor = null)
     {
         var library = new LibraryViewModel(
-            new NoopDialogService(),
+            dialogService ?? new NoopDialogService(),
             thumbnailService ?? new NullThumbnailService(),
             new InMemorySettingsService(),
             new PhotoCatalogService(customCatalogPath: null, persistToDisk: false),
             new[] { ".raf", ".dng" },
             ownerResolver: () => null,
             openInConvert: _ => { },
-            openInEditor: _ => { })
+            openInEditor: openInEditor ?? (_ => { }))
         {
             UiDispatch = action => action()
         };
         return library;
+    }
+
+    private sealed class ShareHookScope : IDisposable
+    {
+        private readonly Action<CameraShareFile>? _previousSingle;
+        private readonly Action<IReadOnlyList<CameraShareFile>>? _previousMultiple;
+
+        public ShareHookScope(
+            Action<CameraShareFile>? single,
+            Action<IReadOnlyList<CameraShareFile>>? multiple)
+        {
+            _previousSingle = MobileCameraServiceRegistry.PlatformShareFileCallback;
+            _previousMultiple = MobileCameraServiceRegistry.PlatformShareFilesCallback;
+            MobileCameraServiceRegistry.PlatformShareFileCallback = single;
+            MobileCameraServiceRegistry.PlatformShareFilesCallback = multiple;
+        }
+
+        public void Dispose()
+        {
+            MobileCameraServiceRegistry.PlatformShareFileCallback = _previousSingle;
+            MobileCameraServiceRegistry.PlatformShareFilesCallback = _previousMultiple;
+        }
+    }
+
+    private sealed class TrashOverrideScope : IDisposable
+    {
+        private readonly Func<string, bool>? _previous;
+
+        public TrashOverrideScope(Func<string, bool> operation)
+        {
+            _previous = FileTrashHelper.TrashOperationOverride;
+            FileTrashHelper.TrashOperationOverride = operation;
+        }
+
+        public void Dispose() => FileTrashHelper.TrashOperationOverride = _previous;
+    }
+
+    /// <summary>Dialog surface that accepts every confirmation and records the last question.</summary>
+    private sealed class ConfirmingDialogService : IDialogService
+    {
+        private readonly NoopDialogService _inner = new();
+
+        public int ConfirmationCount { get; private set; }
+        public string? LastTitle { get; private set; }
+
+        public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true)
+            => _inner.ShowMessageAsync(owner, title, message, isSuccess);
+
+        public Task<bool> ShowConfirmationAsync(
+            Window? owner, string title, string message, string? confirmText = null, string? cancelText = null)
+        {
+            ConfirmationCount++;
+            LastTitle = title;
+            return Task.FromResult(true);
+        }
+
+        public Task<Models.FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath)
+            => _inner.PromptFileConflictAsync(owner, destinationFilePath);
+
+        public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(Window? owner, string title, bool allowMultiple = true)
+            => _inner.ShowOpenFileDialogAsync(owner, title, allowMultiple);
+
+        public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(
+            Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions)
+            => _inner.ShowOpenFolderFilesDialogAsync(owner, title, supportedExtensions);
+
+        public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title)
+            => _inner.ShowFolderBrowserDialogAsync(owner, title);
+
+        public Task ShowPreferencesDialogAsync(Window? owner) => _inner.ShowPreferencesDialogAsync(owner);
+
+        public Task ShowAboutDialogAsync(Window? owner) => _inner.ShowAboutDialogAsync(owner);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string because)
@@ -169,6 +248,34 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         {
             library.PropertyChanged -= OnPropertyChanged;
         }
+    }
+
+    private static async Task OpenScopedAndWaitAsync(
+        LibraryViewModel library, string folder, int expectedCount)
+    {
+        library.OpenScoped(folder, LibraryScope.CameraFolder);
+        await WaitUntilAsync(
+            () => !library.IsScanning && library.FilteredPhotos.Count == expectedCount,
+            $"the scoped scan of '{folder}' should settle at {expectedCount} item(s)");
+    }
+
+    private static async Task OpenCameraLibraryAsync(MainViewModel vm, int expectedCount)
+    {
+        vm.OpenCameraGalleryCommand.Execute(null);
+        await WaitUntilAsync(
+            () => !vm.Library.IsScanning && vm.Library.FilteredPhotos.Count == expectedCount,
+            $"the camera capture folder should settle at {expectedCount} item(s)");
+    }
+
+    private static async Task ExecuteAsync(ICommand command)
+    {
+        if (command is IAsyncRelayCommand asyncCommand)
+        {
+            await asyncCommand.ExecuteAsync(null);
+            return;
+        }
+
+        command.Execute(null);
     }
 
     [Fact]
@@ -384,6 +491,155 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         var catalogRaw = new LibraryPhotoItem(@"C:\catalog\IMG_0001.RAF", 1024, hasCatalogEdits: false);
         Assert.Equal(catalogRaw.ExtensionBadge, catalogRaw.BadgeLabel);
         Assert.Equal("image/x-fuji-raf", catalogRaw.MimeType);
+    }
+
+    [Fact]
+    public async Task CameraScope_EditorActionsStayDngOnly()
+    {
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000.jpg", new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("FUJI_20240102_100000_000.dng", new DateTime(2024, 1, 2, 10, 0, 0, DateTimeKind.Utc));
+        var opened = new List<string>();
+        var library = CreateLibrary(openInEditor: paths => opened.AddRange(paths));
+        await OpenScopedAndWaitAsync(library, folder.FolderPath, expectedCount: 2);
+
+        var jpeg = library.FilteredPhotos.Single(p => p.FileName.EndsWith(".jpg", StringComparison.Ordinal));
+        var dng = library.FilteredPhotos.Single(p => p.FileName.EndsWith(".dng", StringComparison.Ordinal));
+
+        library.SelectPhoto(jpeg, ctrlPressed: false, shiftPressed: false);
+        Assert.False(library.OpenSelectedInEditorCommand.CanExecute(null));
+        Assert.False(library.OpenItemInEditorCommand.CanExecute(jpeg));
+        library.OpenTargetsInEditor(jpeg);
+        Assert.Empty(opened);
+
+        library.SelectPhoto(dng, ctrlPressed: false, shiftPressed: false);
+        Assert.True(library.OpenSelectedInEditorCommand.CanExecute(null));
+        Assert.True(library.OpenItemInEditorCommand.CanExecute(dng));
+        library.OpenTargetsInEditor(dng);
+        Assert.Equal(new[] { dng.FilePath }, opened);
+    }
+
+    [Fact]
+    public async Task CameraScope_MultiShareNeedsTheMultiFileHook()
+    {
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000.jpg", new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("FUJI_20240102_100000_000.jpg", new DateTime(2024, 1, 2, 10, 0, 0, DateTimeKind.Utc));
+        var library = CreateLibrary();
+        await OpenScopedAndWaitAsync(library, folder.FolderPath, expectedCount: 2);
+
+        using var hooks = new ShareHookScope(single: _ => { }, multiple: null);
+        library.SelectPhoto(library.FilteredPhotos[0], ctrlPressed: true, shiftPressed: false);
+        Assert.True(library.CanShareSelection, "One item can use the single-file hook.");
+
+        library.SelectPhoto(library.FilteredPhotos[1], ctrlPressed: true, shiftPressed: false);
+        Assert.False(library.CanShareSelection, "A batch needs the multi-file hook.");
+        Assert.False(library.ShareSelectedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task CameraScope_DeleteSelectionSkipsFilesNotCreatedByTheCamera()
+    {
+        using var folder = new TempFolder();
+        string capture = folder.Write("FUJI_20240101_100000_000.jpg");
+        string stray = folder.Write("IMG_9999.jpg");
+        var dialogs = new ConfirmingDialogService();
+        var library = CreateLibrary(dialogService: dialogs);
+        await OpenScopedAndWaitAsync(library, folder.FolderPath, expectedCount: 2);
+
+        library.SelectPhoto(
+            library.FilteredPhotos.Single(p => p.FileName.StartsWith("FUJI_", StringComparison.Ordinal)),
+            ctrlPressed: true, shiftPressed: false);
+        library.SelectPhoto(
+            library.FilteredPhotos.Single(p => p.FileName == "IMG_9999.jpg"),
+            ctrlPressed: true, shiftPressed: false);
+        Assert.True(library.DeleteSelectedCommand.CanExecute(null));
+
+        using (new TrashOverrideScope(_ => false))
+        {
+            await ExecuteAsync(library.DeleteSelectedCommand);
+        }
+
+        Assert.Equal(1, dialogs.ConfirmationCount);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryDeleteConfirmTitle"), dialogs.LastTitle);
+        Assert.False(File.Exists(capture));
+        Assert.True(File.Exists(stray), "A file the camera did not create must survive the scoped delete.");
+        Assert.Single(library.FilteredPhotos);
+        Assert.Equal("IMG_9999.jpg", library.FilteredPhotos[0].FileName);
+    }
+
+    [Fact]
+    public async Task CameraScope_StatusTextTracksTheFilteredList()
+    {
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000_a.jpg");
+        folder.Write("FUJI_20240102_100000_000_b.jpg");
+        var library = CreateLibrary();
+        await OpenScopedAndWaitAsync(library, folder.FolderPath, expectedCount: 2);
+
+        library.SearchText = "does-not-match";
+        await WaitUntilAsync(
+            () => library.FilteredPhotos.Count == 0 && library.StatusText == LocalizationManager.Tr("CameraGalleryEmpty"),
+            "an emptied scoped list should show the empty state, not a stale count");
+
+        library.SearchText = string.Empty;
+        await WaitUntilAsync(
+            () => library.FilteredPhotos.Count == 2
+                && library.StatusText == LocalizationManager.TrFormat("PhotosCountPlural", 2),
+            "the status should show the localized count again");
+    }
+
+    [Fact]
+    public async Task CameraScope_ReloadBumpsTheScrollResetVersion()
+    {
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000_a.jpg");
+        var library = CreateLibrary();
+        await OpenScopedAndWaitAsync(library, folder.FolderPath, expectedCount: 1);
+        int before = library.ScopeReloadVersion;
+
+        library.ReloadScopedFolder();
+
+        await WaitUntilAsync(
+            () => !library.IsScanning && library.FilteredPhotos.Count == 1 && library.ScopeReloadVersion > before,
+            "a scope reload should bump the scroll-reset version");
+    }
+
+    [Fact]
+    public async Task Scope_LeavingViaConvertOrLibraryTabClearsTheReturnFlag()
+    {
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000_shot.dng");
+        using var resolver = new StagingResolverScope(() => folder.FolderPath);
+
+        var vm = CreateMainViewModel();
+        vm.UpdateLayoutMode(1024, 768); // tablet: the Library is a sidebar, not a phone screen
+        Assert.False(vm.IsPhoneLayout);
+        await OpenCameraLibraryAsync(vm, expectedCount: 1);
+        Assert.True(vm.IsCameraLibraryOpen);
+
+        vm.Library.OpenSelectedInConvertCommand.Execute(null);
+        Assert.False(vm.IsCameraLibraryOpen);
+        Assert.False(vm.Library.IsScopedView);
+
+        // Reopen, then the Library tab: it goes back to the catalog root and stays open.
+        await OpenCameraLibraryAsync(vm, expectedCount: 1);
+        vm.SelectLibraryModeCommand.Execute(null);
+        Assert.True(vm.IsLibraryOpen);
+        Assert.False(vm.Library.IsScopedView);
+        Assert.False(vm.IsCameraLibraryOpen);
+    }
+
+    [Fact]
+    public void CameraSelectionActions_AreHostedByBothPhoneAndTabletLayouts()
+    {
+        XDocument doc = XDocument.Load(
+            Path.Combine(AppContext.BaseDirectory, "TestContent", "LibrarySidebarControl.axaml"));
+        XNamespace ns = "https://github.com/avaloniaui";
+
+        int rows = doc.Descendants(ns + "Grid")
+            .Count(grid => (string?)grid.Attribute("IsVisible") == "{Binding ShowCameraSelectionActions}");
+        Assert.Equal(2, rows);
     }
 
     [Theory]

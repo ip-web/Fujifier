@@ -328,8 +328,22 @@ namespace Fujify.ViewModels
             MobileCameraServiceRegistry.PlatformShareFileCallback != null
             || MobileCameraServiceRegistry.PlatformShareFilesCallback != null;
 
-        /// <summary>Multi-item share for the scoped camera selection bar.</summary>
-        public bool CanShareSelection => HasSelection && CanShare;
+        /// <summary>
+        /// Multi-item share for the scoped camera selection bar. A single item can use either
+        /// hook; a batch can only be shared when the multi-file hook exists.
+        /// </summary>
+        public bool CanShareSelection => HasSelection
+            && (SelectedPhotosCount == 1
+                ? CanShare
+                : MobileCameraServiceRegistry.PlatformShareFilesCallback != null);
+
+        /// <summary>
+        /// Delete for a selection: in the camera scope only files created by the camera
+        /// (<c>FUJI_</c> prefix) qualify, so a stray file in the capture folder is never deleted.
+        /// </summary>
+        public bool CanDeleteSelection => HasSelection
+            && (!IsCameraFolderScope
+                || FilteredPhotos.Any(item => item.IsSelected && item.IsCameraCapture));
 
         /// <summary>True while the scoped camera selection actions are worth showing.</summary>
         public bool ShowCameraSelectionActions => IsCameraFolderScope && HasSelection;
@@ -399,7 +413,10 @@ namespace Fujify.ViewModels
 
         private async Task DeleteSelectedAsync()
         {
-            var targets = FilteredPhotos.Where(item => item.IsSelected).ToList();
+            var selected = FilteredPhotos.Where(item => item.IsSelected).ToList();
+            var targets = IsCameraFolderScope
+                ? selected.Where(item => item.IsCameraCapture).ToList()
+                : selected;
             if (targets.Count == 0)
             {
                 return;
@@ -431,7 +448,17 @@ namespace Fujify.ViewModels
 
         Task<bool> IPhotoViewerHost.ConfirmDeleteAsync(int count) => ConfirmDeleteAsync(count);
 
-        bool IPhotoViewerHost.DeleteFile(string filePath) => DeleteLibraryFile(filePath);
+        bool IPhotoViewerHost.DeleteFile(string filePath)
+        {
+            if (IsCameraFolderScope
+                && !System.IO.Path.GetFileName(filePath).StartsWith(
+                    CameraCaptureGalleryService.FileNamePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return DeleteLibraryFile(filePath);
+        }
 
         Task IPhotoViewerHost.ShowDeleteFailedAsync(IReadOnlyList<string> fileNames) => ShowDeleteFailedAsync(fileNames);
 

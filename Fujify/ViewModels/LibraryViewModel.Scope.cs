@@ -74,6 +74,7 @@ namespace Fujify.ViewModels
         private string? _scopedFolderPath;
         private CancellationTokenSource? _scopeLoadCts;
         private bool _isScopeAccessDenied;
+        private int _scopeReloadVersion;
 
         /// <summary>The scope currently shown, or null while browsing the catalog.</summary>
         public LibraryScope? ActiveScope => _activeScope;
@@ -92,6 +93,13 @@ namespace Fujify.ViewModels
         {
             get => _isScopeAccessDenied;
             private set => SetProperty(ref _isScopeAccessDenied, value);
+        }
+
+        /// <summary>Bumped after every scoped rebuild so the view can reset its scroll offset.</summary>
+        public int ScopeReloadVersion
+        {
+            get => _scopeReloadVersion;
+            private set => SetProperty(ref _scopeReloadVersion, value);
         }
 
         public string ScopeTitle => _activeScope?.TitleKey is { } titleKey
@@ -176,46 +184,67 @@ namespace Fujify.ViewModels
             string? folderPath = _scopedFolderPath;
             if (string.IsNullOrWhiteSpace(folderPath))
             {
+                _scopeLoadCts = null;
+                cts.Dispose();
                 IsScanning = false;
                 IsScopeAccessDenied = true;
                 StatusText = LocalizationManager.Tr("CameraGalleryAccessDenied");
+                ScopeReloadVersion++;
                 return;
             }
 
             IsScanning = true;
-            StatusText = $"Scanning {Path.GetFileName(folderPath.TrimEnd(Path.DirectorySeparatorChar))}...";
+            StatusText = LocalizationManager.TrFormat(
+                "LibraryScanningFolder",
+                Path.GetFileName(folderPath.TrimEnd(Path.DirectorySeparatorChar)));
 
             _ = Task.Run(() =>
             {
-                var (items, accessDenied) = ScanScopedFolder(folderPath, scope, ct);
-                if (ct.IsCancellationRequested)
+                try
                 {
-                    return;
-                }
-
-                RunOnUi(() =>
-                {
-                    if (ct.IsCancellationRequested || !ReferenceEquals(_scopeLoadCts, cts))
+                    var (items, accessDenied) = ScanScopedFolder(folderPath, scope, ct);
+                    if (ct.IsCancellationRequested)
                     {
                         return;
                     }
 
-                    IsScopeAccessDenied = accessDenied;
-                    _allFolderPhotos.AddRange(items);
-                    foreach (var item in items)
+                    RunOnUi(() =>
                     {
-                        RegisterPhotoItem(item);
-                    }
+                        if (ct.IsCancellationRequested || !ReferenceEquals(_scopeLoadCts, cts))
+                        {
+                            return;
+                        }
 
-                    ApplyFilter();
-                    IsScanning = false;
-                    StatusText = accessDenied
-                        ? LocalizationManager.Tr("CameraGalleryAccessDenied")
-                        : items.Count == 0
-                            ? LocalizationManager.Tr("CameraGalleryEmpty")
-                            : $"{items.Count} photo(s)";
-                    OnPropertyChanged(nameof(ScopeSubtitle));
-                });
+                        IsScopeAccessDenied = accessDenied;
+                        _allFolderPhotos.AddRange(items);
+                        foreach (var item in items)
+                        {
+                            RegisterPhotoItem(item);
+                        }
+
+                        ApplyFilter();
+                        IsScanning = false;
+                        StatusText = accessDenied
+                            ? LocalizationManager.Tr("CameraGalleryAccessDenied")
+                            : items.Count == 0
+                                ? LocalizationManager.Tr("CameraGalleryEmpty")
+                                : LocalizationManager.TrFormat("PhotosCountPlural", items.Count);
+                        OnPropertyChanged(nameof(ScopeSubtitle));
+                        ScopeReloadVersion++;
+                    });
+                }
+                finally
+                {
+                    RunOnUi(() =>
+                    {
+                        if (ReferenceEquals(_scopeLoadCts, cts))
+                        {
+                            _scopeLoadCts = null;
+                        }
+
+                        cts.Dispose();
+                    });
+                }
             }, ct);
         }
 
@@ -242,51 +271,80 @@ namespace Fujify.ViewModels
             try
             {
                 var directory = new DirectoryInfo(folderPath);
-                foreach (var file in directory.EnumerateFiles("*", SearchOption.TopDirectoryOnly))
+                if (scope.IsCameraFolder)
                 {
-                    if (ct.IsCancellationRequested)
+                    // Camera outputs are classified, dimension-read and sorted newest-first by
+                    // the capture service. The prefix filter stays off here so every camera
+                    // media type in the folder is visible; the delete path is what enforces the
+                    // FUJI_ prefix (a stray file must never be deleted).
+                    var entries = CameraCaptureGalleryService.FilterAndSort(
+                        directory.EnumerateFiles("*", SearchOption.TopDirectoryOnly),
+                        requireFileNamePrefix: false);
+                    foreach (var entry in entries)
                     {
-                        break;
-                    }
-
-                    try
-                    {
-                        CameraCaptureKind? cameraKind = CameraCaptureGalleryService.ClassifyKind(file.Name);
-                        bool supported = _supportedExtensions.Contains(file.Extension)
-                            || (scope.IncludeCameraMedia && cameraKind != null);
-                        if (!supported)
+                        if (ct.IsCancellationRequested)
                         {
-                            continue;
-                        }
-
-                        file.Refresh();
-                        if (!file.Exists)
-                        {
-                            continue;
-                        }
-
-                        int? width = null;
-                        int? height = null;
-                        if (cameraKind is CameraCaptureKind.Jpeg or CameraCaptureKind.Dng
-                            && CameraCaptureGalleryService.TryReadPixelDimensions(
-                                file.FullName, cameraKind.Value, out int pixelWidth, out int pixelHeight))
-                        {
-                            width = pixelWidth;
-                            height = pixelHeight;
+                            break;
                         }
 
                         items.Add(new LibraryPhotoItem(
-                            file.FullName,
-                            file.Length,
+                            entry.FilePath,
+                            entry.FileSizeBytes,
                             hasCatalogEdits: false,
-                            file.LastWriteTimeUtc,
-                            width,
-                            height,
-                            cameraKind));
+                            entry.TimestampUtc,
+                            entry.PixelWidth,
+                            entry.PixelHeight,
+                            entry.Kind));
                     }
-                    catch (Exception ex)
+                }
+                else
+                {
+                    foreach (var file in directory.EnumerateFiles("*", SearchOption.TopDirectoryOnly))
                     {
-                        Debug.WriteLine($"[Library] Skipping unreadable scoped file '{file.FullName}': {ex.Message}");
+                        if (ct.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        try
+                        {
+                            CameraCaptureKind? cameraKind = CameraCaptureGalleryService.ClassifyKind(file.Name);
+                            bool supported = _supportedExtensions.Contains(file.Extension)
+                                || (scope.IncludeCameraMedia && cameraKind != null);
+                            if (!supported)
+                            {
+                                continue;
+                            }
+
+                            file.Refresh();
+                            if (!file.Exists)
+                            {
+                                continue;
+                            }
+
+                            int? width = null;
+                            int? height = null;
+                            if (cameraKind is CameraCaptureKind.Jpeg or CameraCaptureKind.Dng
+                                && CameraCaptureGalleryService.TryReadPixelDimensions(
+                                    file.FullName, cameraKind.Value, out int pixelWidth, out int pixelHeight))
+                            {
+                                width = pixelWidth;
+                                height = pixelHeight;
+                            }
+
+                            items.Add(new LibraryPhotoItem(
+                                file.FullName,
+                                file.Length,
+                                hasCatalogEdits: false,
+                                file.LastWriteTimeUtc,
+                                width,
+                                height,
+                                cameraKind));
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"[Library] Skipping unreadable scoped file '{file.FullName}': {ex.Message}");
+                        }
                     }
                 }
             }
@@ -309,7 +367,11 @@ namespace Fujify.ViewModels
                 return (items, false);
             }
 
-            SortScopedItems(items, scope);
+            if (!scope.IsCameraFolder || !scope.NewestFirst)
+            {
+                SortScopedItems(items, scope);
+            }
+
             return (items, false);
         }
 
@@ -342,8 +404,36 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(RefreshToolTip));
             OnPropertyChanged(nameof(CanManageCatalogFolders));
             OnPropertyChanged(nameof(CanShareSelection));
+            OnPropertyChanged(nameof(CanDeleteSelection));
             OnPropertyChanged(nameof(ShowCameraSelectionActions));
             (ExitScopeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (OpenSelectedInEditorCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (OpenItemInEditorCommand as RelayCommand<LibraryPhotoItem>)?.NotifyCanExecuteChanged();
+        }
+
+        /// <summary>Re-reads the localized scope labels after a runtime language change.</summary>
+        public void NotifyLanguageChanged()
+        {
+            RaiseScopePropertiesChanged();
+            foreach (var item in _allFolderPhotos)
+            {
+                item.NotifyLanguageChanged();
+            }
+        }
+
+        /// <summary>Keeps the status line truthful after a delete or a filter change.</summary>
+        private void UpdateScopedStatusText()
+        {
+            if (!IsScopedView || IsScanning)
+            {
+                return;
+            }
+
+            StatusText = IsScopeAccessDenied
+                ? LocalizationManager.Tr("CameraGalleryAccessDenied")
+                : FilteredPhotos.Count == 0
+                    ? LocalizationManager.Tr("CameraGalleryEmpty")
+                    : LocalizationManager.TrFormat("PhotosCountPlural", FilteredPhotos.Count);
         }
     }
 }
