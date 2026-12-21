@@ -65,25 +65,13 @@ namespace Fujify.Services
 
             int resolvedOrientation = orientation ?? RawMetadataReader.TryGetOrientation(filePath) ?? 1;
 
-            try
+            // 1. Fast direct embedded JPEG extraction (works for Fujifilm RAF, Sony ARW, Adobe DNG, Canon CR2, Nikon NEF)
+            var embedded = TryDecodeEmbeddedThumbnail(filePath, resolvedOrientation);
+            if (embedded != null)
             {
-                // 1. Fast direct embedded JPEG extraction (works for Fujifilm RAF, Sony ARW, Adobe DNG, Canon CR2, Nikon NEF)
-                var embeddedBytes = TryExtractEmbeddedJpeg(filePath);
-                if (embeddedBytes != null && embeddedBytes.Length > 0)
-                {
-                    var oriented = DecodeAndOrient(embeddedBytes, resolvedOrientation);
-                    if (oriented != null)
-                    {
-                        return oriented;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[Fujifier] Direct thumbnail extraction failed: {ex.Message}");
+                return embedded;
             }
 
-            string extension = Path.GetExtension(filePath).ToLowerInvariant();
             Bitmap? bitmap = null;
 
             try
@@ -96,6 +84,39 @@ namespace Fujify.Services
             }
 
             return bitmap ?? GetPlaceholderImage();
+        }
+
+        /// <summary>
+        /// Thumbnail-only decode for large grids: embedded JPEG when the file has one, otherwise
+        /// the shared placeholder. Never falls back to a full-file decode.
+        /// </summary>
+        public Bitmap? GenerateThumbnailEmbeddedOnly(string filePath, int? orientation = null)
+        {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            {
+                return GetPlaceholderImage();
+            }
+
+            int resolvedOrientation = orientation ?? RawMetadataReader.TryGetOrientation(filePath) ?? 1;
+            return TryDecodeEmbeddedThumbnail(filePath, resolvedOrientation) ?? GetPlaceholderImage();
+        }
+
+        private static Bitmap? TryDecodeEmbeddedThumbnail(string filePath, int orientation)
+        {
+            try
+            {
+                var embeddedBytes = TryExtractEmbeddedJpeg(filePath);
+                if (embeddedBytes != null && embeddedBytes.Length > 0)
+                {
+                    return DecodeAndOrient(embeddedBytes, orientation);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Fujifier] Direct thumbnail extraction failed: {ex.Message}");
+            }
+
+            return null;
         }
 
         /// <summary>

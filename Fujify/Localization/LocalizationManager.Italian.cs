@@ -766,6 +766,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "Importa qualsiasi LUT 3D .cube di terze parti (griglia 17/33/65). Le LUT importate compaiono separate nel menu Simulazione pellicola e nella fotocamera live.";
             dict["SettingsImportCubeBtn"] = "Importa LUT .cube...";
             dict["LanguageMachineReviewPending"] = "Tradotto automaticamente - revisione umana in sospeso";
+            dict["PhotoViewerOpen"] = "Apri nel visualizzatore";
+            dict["PhotoViewerTitle"] = "Visualizzatore";
+            dict["PhotoViewerDeleteConfirmTitle"] = "Eliminare la foto?";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "Eliminare {0} foto?";
+            dict["PhotoViewerDeleteConfirmMessage"] = "Eliminare questa foto? L'azione non può essere annullata dall'app.";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "Eliminare {0} foto selezionate? L'azione non può essere annullata dall'app.";
+            dict["PhotoViewerDeleteFailedTitle"] = "Eliminazione non riuscita";
+            dict["PhotoViewerDeleteFailedMessage"] = "Impossibile eliminare: {0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["it"] = dict;
         }

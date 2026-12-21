@@ -1,0 +1,374 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia.Media.Imaging;
+using Fujify.Common;
+using Fujify.Localization;
+using Fujify.Services;
+using Fujify.Services.Camera;
+
+namespace Fujify.ViewModels
+{
+    /// <summary>
+    /// Library half of the shared viewer: hosts <see cref="PhotoViewerViewModel"/> over the
+    /// filtered Library ordering, and runs the lazy, LRU-bounded thumbnail pipeline that keeps a
+    /// folder of thousands of RAWs responsive without decoding full-resolution images.
+    /// </summary>
+    public sealed partial class LibraryViewModel
+    {
+        private const int ThumbnailConcurrency = 3;
+
+        private ThumbnailCache _thumbnailCache = null!;
+        private CancellationTokenSource? _thumbnailCts;
+        private readonly HashSet<string> _pendingThumbnails = new(StringComparer.OrdinalIgnoreCase);
+        private readonly SemaphoreSlim _thumbnailGate = new(ThumbnailConcurrency, ThumbnailConcurrency);
+        private readonly Dictionary<string, LibraryPhotoItem> _itemsByPath = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The shared full-screen viewer, also used by the camera gallery.</summary>
+        public PhotoViewerViewModel Viewer { get; private set; } = null!;
+
+        /// <summary>Bytes currently held by the decoded-thumbnail cache (for diagnostics and tests).</summary>
+        public long ThumbnailCacheBytes => _thumbnailCache.CurrentBytes;
+
+        /// <summary>Number of decoded thumbnails currently cached.</summary>
+        public int ThumbnailCacheCount => _thumbnailCache.Count;
+
+        private void InitializeViewerPipeline(ThumbnailCache? thumbnailCache)
+        {
+            _thumbnailCache = thumbnailCache ?? new ThumbnailCache();
+            _thumbnailCache.EntryEvicted += OnThumbnailEvicted;
+            Viewer = new PhotoViewerViewModel(this, _thumbnailService);
+        }
+
+        private void OpenViewer(LibraryPhotoItem? item)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            int index = FilteredPhotos.IndexOf(item);
+            if (index >= 0)
+            {
+                Viewer.OpenAt(index);
+            }
+        }
+
+        private void OpenSelectedViewer()
+        {
+            OpenViewer(SelectedPhoto);
+        }
+
+        private void RegisterPhotoItem(LibraryPhotoItem item)
+        {
+            _itemsByPath[item.FilePath] = item;
+        }
+
+        /// <summary>
+        /// Called by the grid when a container is realized: serves the LRU cache or starts one
+        /// bounded embedded-thumbnail decode. Never decodes a full-resolution image.
+        /// </summary>
+        public void RequestThumbnail(LibraryPhotoItem? item)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            var cached = _thumbnailCache.TryGet(item.FilePath);
+            if (cached != null)
+            {
+                _thumbnailCache.Pin(item.FilePath);
+                item.Thumbnail = cached;
+                return;
+            }
+
+            if (item.Thumbnail != null)
+            {
+                _thumbnailCache.Pin(item.FilePath);
+                return;
+            }
+
+            if (!_pendingThumbnails.Add(item.FilePath))
+            {
+                return;
+            }
+
+            var cts = _thumbnailCts ??= new CancellationTokenSource();
+            _ = DecodeThumbnailAsync(item, cts);
+        }
+
+        /// <summary>Called when a grid container is recycled: the bitmap may now be evicted.</summary>
+        public void ReleaseThumbnail(LibraryPhotoItem? item)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            _thumbnailCache.Unpin(item.FilePath);
+        }
+
+        private async Task DecodeThumbnailAsync(LibraryPhotoItem item, CancellationTokenSource cts)
+        {
+            var ct = cts.Token;
+            try
+            {
+                await _thumbnailGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
+                    Bitmap? thumbnail = await Task.Run(
+                        () => _thumbnailService.GenerateThumbnailEmbeddedOnly(readablePath), ct).ConfigureAwait(false);
+                    if (thumbnail == null)
+                    {
+                        return;
+                    }
+
+                    RunOnUi(() =>
+                    {
+                        if (ct.IsCancellationRequested || !ReferenceEquals(_thumbnailCts, cts))
+                        {
+                            ThumbnailService.DisposeThumbnailIfOwned(thumbnail);
+                            return;
+                        }
+
+                        if (!ReferenceEquals(thumbnail, ThumbnailService.CachedPlaceholder))
+                        {
+                            _thumbnailCache.Add(item.FilePath, thumbnail);
+                            _thumbnailCache.Pin(item.FilePath);
+                        }
+
+                        item.Thumbnail = thumbnail;
+                    });
+                }
+                finally
+                {
+                    _thumbnailGate.Release();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Library] Thumbnail failed for {item.FileName}: {ex.Message}");
+            }
+            finally
+            {
+                _pendingThumbnails.Remove(item.FilePath);
+            }
+        }
+
+        private void OnThumbnailEvicted(string key, Bitmap bitmap)
+        {
+            if (_itemsByPath.TryGetValue(key, out var item) && ReferenceEquals(item.Thumbnail, bitmap))
+            {
+                item.Thumbnail = null;
+            }
+
+            ThumbnailService.DisposeThumbnailIfOwned(bitmap);
+        }
+
+        /// <summary>Cancels in-flight decodes and drops the cache (folder change / close).</summary>
+        private void ResetThumbnailPipeline()
+        {
+            _thumbnailCts?.Cancel();
+            _thumbnailCts?.Dispose();
+            _thumbnailCts = null;
+            _pendingThumbnails.Clear();
+            _itemsByPath.Clear();
+
+            foreach (var bitmap in _thumbnailCache.Clear())
+            {
+                ThumbnailService.DisposeThumbnailIfOwned(bitmap);
+            }
+        }
+
+        private void RemovePhotoItem(LibraryPhotoItem? item)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            _allFolderPhotos.Remove(item);
+            FilteredPhotos.Remove(item);
+            if (_itemsByPath.TryGetValue(item.FilePath, out var registered) && ReferenceEquals(registered, item))
+            {
+                _itemsByPath.Remove(item.FilePath);
+            }
+
+            item.IsSelected = false;
+            var cached = _thumbnailCache.Remove(item.FilePath);
+            if (cached != null)
+            {
+                ThumbnailService.DisposeThumbnailIfOwned(cached);
+            }
+
+            item.Dispose();
+            RecomputeSelectedCount();
+            NotifyPhotoListChanged();
+        }
+
+        private async Task<bool> ConfirmDeleteAsync(int count)
+        {
+            string title = count == 1
+                ? LocalizationManager.Tr("PhotoViewerDeleteConfirmTitle")
+                : LocalizationManager.TrFormat("PhotoViewerDeleteConfirmTitleMultiple", count);
+            string message = count == 1
+                ? LocalizationManager.Tr("PhotoViewerDeleteConfirmMessage")
+                : LocalizationManager.TrFormat("PhotoViewerDeleteConfirmMessageMultiple", count);
+
+            try
+            {
+                return await _dialogService.ShowConfirmationAsync(
+                    _ownerResolver(),
+                    title,
+                    message,
+                    LocalizationManager.Tr("Delete"),
+                    LocalizationManager.Tr("Cancel"));
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Library] Delete confirmation failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool DeleteLibraryFile(string filePath)
+        {
+            try
+            {
+                // Catalog photos are the user's originals: trash them, never hard delete.
+                return FileTrashHelper.SendToTrash(filePath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Library] Delete failed for '{filePath}': {ex.Message}");
+                return false;
+            }
+        }
+
+        private async Task ShowDeleteFailedAsync(IReadOnlyList<string> fileNames)
+        {
+            string title = LocalizationManager.Tr("PhotoViewerDeleteFailedTitle");
+            string message = LocalizationManager.TrFormat(
+                "PhotoViewerDeleteFailedMessage",
+                string.Join(", ", fileNames));
+
+            try
+            {
+                await _dialogService.ShowMessageAsync(_ownerResolver(), title, message, isSuccess: false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Library] Delete failure notification failed: {ex.Message}");
+            }
+        }
+
+        // ---- IPhotoViewerHost: the shared viewer reads the Library ordering and policy. ----
+
+        IReadOnlyList<IPhotoViewerItem> IPhotoViewerHost.ViewerItems => FilteredPhotos;
+
+        bool IPhotoViewerHost.CanShare =>
+            MobileCameraServiceRegistry.PlatformShareFileCallback != null
+            || MobileCameraServiceRegistry.PlatformShareFilesCallback != null;
+
+        bool IPhotoViewerHost.CanOpenInEditor(IPhotoViewerItem item) => _openInEditor != null;
+
+        void IPhotoViewerHost.OpenInEditor(IPhotoViewerItem item)
+        {
+            if (item is LibraryPhotoItem photo)
+            {
+                OpenTargetsInEditor(photo);
+            }
+        }
+
+        void IPhotoViewerHost.Share(IReadOnlyList<IPhotoViewerItem> items)
+        {
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            var paths = items.Select(item => item.FilePath).ToList();
+            MaterializeAndDispatch(paths, resolved =>
+            {
+                try
+                {
+                    var files = resolved
+                        .Select(path => new CameraShareFile(path, GetShareMimeType(path), System.IO.Path.GetFileName(path)))
+                        .ToList();
+                    var singleHook = MobileCameraServiceRegistry.PlatformShareFileCallback;
+                    if (files.Count == 1 && singleHook != null)
+                    {
+                        singleHook(files[0]);
+                        return;
+                    }
+
+                    MobileCameraServiceRegistry.PlatformShareFilesCallback?.Invoke(files);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[Library] Share failed: {ex.Message}");
+                }
+            });
+        }
+
+        Task<bool> IPhotoViewerHost.ConfirmDeleteAsync(int count) => ConfirmDeleteAsync(count);
+
+        bool IPhotoViewerHost.DeleteFile(string filePath) => DeleteLibraryFile(filePath);
+
+        Task IPhotoViewerHost.ShowDeleteFailedAsync(IReadOnlyList<string> fileNames) => ShowDeleteFailedAsync(fileNames);
+
+        void IPhotoViewerHost.RemoveViewerItem(IPhotoViewerItem item)
+        {
+            if (item is LibraryPhotoItem photo)
+            {
+                RemovePhotoItem(photo);
+            }
+        }
+
+        private static string GetShareMimeType(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".dng" => "image/x-adobe-dng",
+            ".raf" => "image/x-fuji-raf",
+            ".arw" => "image/x-sony-arw",
+            ".nef" => "image/x-nikon-nef",
+            ".cr2" => "image/x-canon-cr2",
+            ".cr3" => "image/x-canon-cr3",
+            ".orf" => "image/x-olympus-orf",
+            ".rw2" => "image/x-panasonic-rw2",
+            ".pef" => "image/x-pentax-pef",
+            _ => "image/tiff"
+        };
+    }
+}

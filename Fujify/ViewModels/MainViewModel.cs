@@ -2723,6 +2723,20 @@ namespace Fujify.ViewModels
                 return true;
             }
 
+            // 0.7 Library photo viewer: dismiss the info sheet first, then the viewer itself.
+            if (Library.Viewer.IsOpen)
+            {
+                if (Library.Viewer.IsInfoOpen)
+                {
+                    Library.Viewer.CloseInfoCommand.Execute(null);
+                }
+                else
+                {
+                    Library.Viewer.Close();
+                }
+                return true;
+            }
+
             // 1. If Preferences modal (Settings) or About modal is open, close it and return to main screen
             if (IsPreferencesModal || IsAboutModal)
             {

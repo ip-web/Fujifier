@@ -18,10 +18,12 @@
  */
 
 using System;
+using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using Fujify.ViewModels;
 
 namespace Fujify.Views
@@ -34,10 +36,77 @@ namespace Fujify.Views
         private double _mobileRightInset;
         private double _mobileFloatingClearance = 86;
         private double _mobileTopClearance = 140;
+        private ItemsRepeater? _desktopItems;
+        private ItemsRepeater? _mobileItems;
+        // ElementClearing can arrive after the DataContext was detached; remembering which
+        // item each realized container showed guarantees its cache entry is unpinned.
+        private readonly Dictionary<Control, LibraryPhotoItem> _realizedItems = new();
 
         public LibrarySidebarControl()
         {
             InitializeComponent();
+            AttachThumbnailRealization();
+        }
+
+        /// <summary>
+        /// Lazy thumbnail decode: the virtualizing repeaters tell the view model which tiles are
+        /// realized so only visible items are decoded, and which were recycled so their bitmaps
+        /// may leave the LRU cache.
+        /// </summary>
+        private void AttachThumbnailRealization()
+        {
+            _desktopItems = this.FindControl<ItemsRepeater>("DesktopLibraryItemsControl");
+            _mobileItems = this.FindControl<ItemsRepeater>("MobileLibraryItemsControl");
+            foreach (var repeater in new[] { _desktopItems, _mobileItems })
+            {
+                if (repeater == null)
+                {
+                    continue;
+                }
+
+                repeater.ElementPrepared += OnElementPrepared;
+                repeater.ElementClearing += OnElementClearing;
+            }
+        }
+
+        private void OnElementPrepared(object? sender, ItemsRepeaterElementPreparedEventArgs e)
+        {
+            if (DataContext is LibraryViewModel vm && e.Element is Control control && control.DataContext is LibraryPhotoItem item)
+            {
+                _realizedItems[control] = item;
+                vm.RequestThumbnail(item);
+            }
+        }
+
+        private void OnElementClearing(object? sender, ItemsRepeaterElementClearingEventArgs e)
+        {
+            if (e.Element is not Control control || DataContext is not LibraryViewModel vm)
+            {
+                return;
+            }
+
+            if (_realizedItems.Remove(control, out var item))
+            {
+                vm.ReleaseThumbnail(item);
+            }
+            else if (control.DataContext is LibraryPhotoItem fallback)
+            {
+                vm.ReleaseThumbnail(fallback);
+            }
+        }
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            if (DataContext is LibraryViewModel vm)
+            {
+                foreach (var item in _realizedItems.Values)
+                {
+                    vm.ReleaseThumbnail(item);
+                }
+            }
+
+            _realizedItems.Clear();
         }
 
         public void ApplyMobileSafeArea(double leftInset, double rightInset, double floatingNavClearance, double topClearance = 140)

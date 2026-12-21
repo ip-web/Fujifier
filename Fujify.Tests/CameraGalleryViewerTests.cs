@@ -145,12 +145,13 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         var gallery = CreateGallery(2);
 
         gallery.SelectCommand.Execute(gallery.Items[0]);
-        gallery.ViewerZoom.ApplyZoom(2.5, 1000, 1000, 1000, 1000, 500, 500);
+        gallery.ViewerZoom.SetMetrics(1000, 1000, 1000, 1000);
+        gallery.ViewerZoom.ApplyZoom(2.5, 500, 500);
         Assert.Equal(2.5, gallery.ViewerZoom.Zoom, 3);
 
         gallery.NextCommand.Execute(null);
         Assert.Equal(1, gallery.SelectedIndex);
-        Assert.Equal(CameraGalleryZoomState.MinZoom, gallery.ViewerZoom.Zoom, 3);
+        Assert.Equal(gallery.ViewerZoom.FitZoom, gallery.ViewerZoom.Zoom, 3);
         Assert.Equal(0, gallery.ViewerZoom.PanX, 3);
         Assert.Equal(0, gallery.ViewerZoom.PanY, 3);
     }
@@ -269,49 +270,54 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
     }
 
     [Fact]
-    public void Zoom_ClampsToSupportedRangeAndPanToZoomedImageBounds()
+    public void Zoom_ClampsToFitAndTheSharedUserZoomCap_AndPansWithinTheZoomedImage()
     {
-        var zoom = new CameraGalleryZoomState();
+        var zoom = new PhotoViewerZoomState();
+        zoom.SetMetrics(1000, 1000, 1000, 1000);
+        Assert.Equal(1.0, zoom.FitZoom, 3);
 
-        zoom.ApplyZoom(0.2, 1000, 1000, 1000, 1000, 500, 500);
-        Assert.Equal(CameraGalleryZoomState.MinZoom, zoom.Zoom, 3);
+        // Fit is the floor: zooming out below it is ignored.
+        Assert.False(zoom.ApplyZoom(0.2, 500, 500));
+        Assert.Equal(1.0, zoom.Zoom, 3);
 
-        zoom.ApplyZoom(9.0, 1000, 1000, 1000, 1000, 500, 500);
-        Assert.Equal(CameraGalleryZoomState.MaxZoom, zoom.Zoom, 3);
+        // The shared viewport math caps user zoom at 6x (100% = one image pixel per DIP).
+        zoom.ApplyZoom(9.0, 500, 500);
+        Assert.Equal(6.0, zoom.Zoom, 3);
 
         // Full-bleed square at 2.5x: max pan is (2500 - 1000) / 2 = 750 per axis.
         zoom.Reset();
-        zoom.ApplyZoom(2.5, 1000, 1000, 1000, 1000, 500, 500);
-        zoom.PanBy(10000, -10000, 1000, 1000, 1000, 1000);
+        zoom.ApplyZoom(2.5, 500, 500);
+        zoom.PanBy(10000, -10000);
         Assert.Equal(750, zoom.PanX, 3);
         Assert.Equal(-750, zoom.PanY, 3);
 
-        // Letterboxed content (500x500 inside 1000x1000) reaches exactly the viewport at 2x.
+        // Letterboxed content (500x500 inside 1000x1000 fits at 2x): 4x zoom is 2x the fit,
+        // 2000 px of content in a 1000 px viewport, so the pan clamps at 500.
         zoom.Reset();
-        zoom.ApplyZoom(2.0, 1000, 1000, 500, 500, 500, 500);
-        zoom.PanBy(500, 500, 1000, 1000, 500, 500);
-        Assert.Equal(0, zoom.PanX, 3);
-        Assert.Equal(0, zoom.PanY, 3);
+        zoom.SetMetrics(1000, 1000, 500, 500);
+        Assert.Equal(2.0, zoom.FitZoom, 3);
+        zoom.ApplyZoom(4.0, 500, 500);
+        zoom.PanBy(500, 500);
+        Assert.Equal(500, zoom.PanX, 3);
+        Assert.Equal(500, zoom.PanY, 3);
     }
 
     [Fact]
-    public void DoubleTap_TogglesZoomAndCentresOnTapPoint()
+    public void DoubleTap_TogglesBetweenFitAndOneHundredPercent_AndCentresOnTapPoint()
     {
-        var zoom = new CameraGalleryZoomState();
+        var zoom = new PhotoViewerZoomState();
+        // A 4000x1000 image in a 1000x1000 viewport fits at 0.25x (1000x250 DIPs).
+        zoom.SetMetrics(1000, 1000, 4000, 1000);
+        Assert.Equal(0.25, zoom.FitZoom, 3);
 
-        zoom.ToggleDoubleTap(1000, 1000, 1000, 1000, 500, 500);
-        Assert.Equal(CameraGalleryZoomState.DoubleTapZoom, zoom.Zoom, 3);
-        Assert.Equal(0, zoom.PanX, 3);
-        Assert.Equal(0, zoom.PanY, 3);
+        Assert.True(zoom.ToggleDoubleTap(750, 500));
+        Assert.Equal(1.0, zoom.Zoom, 3);
+        // The focal math keeps the tap point stable; the centred-space pan is the stage pan
+        // shifted back by half the overflow, clamped to the zoomed image.
+        Assert.Equal(-750, zoom.PanX, 3);
 
-        zoom.Reset();
-        zoom.ToggleDoubleTap(1000, 1000, 1000, 1000, 750, 500);
-        Assert.Equal(CameraGalleryZoomState.DoubleTapZoom, zoom.Zoom, 3);
-        // Focus offset 250 at 1x becomes 250 * 2.5 = 625 of pan toward the tap, clamped at 750.
-        Assert.Equal(-375, zoom.PanX, 3);
-
-        zoom.ToggleDoubleTap(1000, 1000, 1000, 1000, 750, 500);
-        Assert.Equal(CameraGalleryZoomState.MinZoom, zoom.Zoom, 3);
+        Assert.True(zoom.ToggleDoubleTap(750, 500));
+        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
         Assert.Equal(0, zoom.PanX, 3);
         Assert.Equal(0, zoom.PanY, 3);
     }
@@ -381,34 +387,34 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
     {
         var gallery = CreateGallery(3);
 
-        Assert.Equal(CameraGalleryTransitionDirection.None, gallery.ViewerTransitionDirection);
+        Assert.Equal(PhotoViewerTransitionDirection.None, gallery.ViewerTransitionDirection);
         Assert.Equal(0, gallery.ViewerTransitionVersion);
 
         // First open is not a page change: no slide signal.
         gallery.SelectCommand.Execute(gallery.Items[0]);
         Assert.True(gallery.IsDetailOpen);
-        Assert.Equal(CameraGalleryTransitionDirection.None, gallery.ViewerTransitionDirection);
+        Assert.Equal(PhotoViewerTransitionDirection.None, gallery.ViewerTransitionDirection);
         Assert.Equal(0, gallery.ViewerTransitionVersion);
 
         gallery.NextCommand.Execute(null);
         Assert.Equal(1, gallery.SelectedIndex);
-        Assert.Equal(CameraGalleryTransitionDirection.Next, gallery.ViewerTransitionDirection);
+        Assert.Equal(PhotoViewerTransitionDirection.Next, gallery.ViewerTransitionDirection);
         Assert.Equal(1, gallery.ViewerTransitionVersion);
 
         gallery.PreviousCommand.Execute(null);
         Assert.Equal(0, gallery.SelectedIndex);
-        Assert.Equal(CameraGalleryTransitionDirection.Previous, gallery.ViewerTransitionDirection);
+        Assert.Equal(PhotoViewerTransitionDirection.Previous, gallery.ViewerTransitionDirection);
         Assert.Equal(2, gallery.ViewerTransitionVersion);
 
         // At the edges the command is gated, so neither selection nor the slide signal moves.
         gallery.PreviousCommand.Execute(null);
-        Assert.Equal(CameraGalleryTransitionDirection.Previous, gallery.ViewerTransitionDirection);
+        Assert.Equal(PhotoViewerTransitionDirection.Previous, gallery.ViewerTransitionDirection);
         Assert.Equal(2, gallery.ViewerTransitionVersion);
 
         gallery.CloseDetailCommand.Execute(null);
         gallery.SelectCommand.Execute(gallery.Items[1]);
         Assert.True(gallery.IsDetailOpen);
-        Assert.Equal(CameraGalleryTransitionDirection.None, gallery.ViewerTransitionDirection);
+        Assert.Equal(PhotoViewerTransitionDirection.None, gallery.ViewerTransitionDirection);
         Assert.Equal(2, gallery.ViewerTransitionVersion);
     }
 
@@ -654,9 +660,12 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
                 new[] { gallery.Items[0].MimeType, gallery.Items[2].MimeType },
                 shared.Select(file => file.MimeType).ToArray());
 
-            // Single-item share falls back to the multi-file hook when no single hook is registered.
+            // The shared viewer shares its current item; it falls back to the multi-file hook
+            // when no single-file hook is registered.
+            gallery.ExitSelectionModeCommand.Execute(null);
+            gallery.SelectCommand.Execute(gallery.Items[1]);
             shared = null;
-            gallery.ShareCommand.Execute(gallery.Items[1]);
+            gallery.ShareCommand.Execute(null);
             Assert.NotNull(shared);
             var singleFallback = Assert.Single(shared!);
             Assert.Equal(gallery.Items[1].FilePath, singleFallback.FilePath);
@@ -665,7 +674,7 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
             CameraShareFile? single = null;
             MobileCameraServiceRegistry.PlatformShareFileCallback = file => single = file;
             shared = null;
-            gallery.ShareCommand.Execute(gallery.Items[1]);
+            gallery.ShareCommand.Execute(null);
             Assert.NotNull(single);
             Assert.Equal(gallery.Items[1].FilePath, single!.FilePath);
             Assert.Null(shared);
