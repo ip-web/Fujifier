@@ -324,7 +324,6 @@ namespace Fujify.ViewModels
             OpenFileCommand = new RelayCommand<FileItem>(ExecuteOpenFile);
             OpenFolderCommand = new RelayCommand<FileItem>(ExecuteOpenFolder);
             OpenPreferencesCommand = new AsyncRelayCommand(ExecuteOpenPreferencesAsync);
-            OpenAboutCommand = new AsyncRelayCommand(ExecuteOpenAboutAsync);
             OpenHelpCommand = new RelayCommand(ExecuteOpenHelp);
             OpenUpdateCommand = new AsyncRelayCommand(ExecuteOpenUpdateAsync);
             ReportBugCommand = new RelayCommand(ExecuteReportBug);
@@ -1817,6 +1816,13 @@ namespace Fujify.ViewModels
         }
 
         private string _modalType = "None";
+
+        /// <summary>
+        /// The modal About was opened from (currently only "Preferences"), so Back/Close
+        /// returns to Settings instead of the main screen. Null for every other entry point.
+        /// </summary>
+        private string? _modalTypeBeforeAbout;
+
         public string ModalType
         {
             get => _modalType;
@@ -2144,6 +2150,8 @@ namespace Fujify.ViewModels
 
                 Preferences.CloseAction = ok =>
                 {
+                    // Closing Settings must not be undone by a pending About restore.
+                    _modalTypeBeforeAbout = null;
                     RefreshSettings();
                     RefreshCaptureOneModeState();
                     CloseModal();
@@ -2174,6 +2182,9 @@ namespace Fujify.ViewModels
         {
             void Action()
             {
+                // Opened from Settings: keep the Settings modal underneath so closing
+                // About returns there (and staged Settings edits are not reloaded away).
+                _modalTypeBeforeAbout = IsPreferencesModal ? "Preferences" : null;
                 ModalTitle = "About Fujifier";
                 ModalType = "About";
                 IsMobileAddMenuOpen = false;
@@ -2600,6 +2611,8 @@ namespace Fujify.ViewModels
             }
 
             string closingType = ModalType;
+            string? restoreModalType = closingType == "About" ? _modalTypeBeforeAbout : null;
+            _modalTypeBeforeAbout = null;
             var closingQueued = _activeQueuedModal;
 
             if (closingType == "FreeTierDelay")
@@ -2615,6 +2628,15 @@ namespace Fujify.ViewModels
             IsModalOpen = false;
             IsMobileAddMenuOpen = false;
             ModalType = "None";
+
+            if (restoreModalType == "Preferences" && Preferences != null)
+            {
+                // About was opened from Settings: put Settings back, without reloading it,
+                // so Back/Close from About does not land on the main screen or drop edits.
+                ModalType = "Preferences";
+                IsModalOpen = true;
+            }
+
             _conflictTcs?.TrySetResult(new FileConflictResolution(ConflictChoice.Skip, false));
             _conflictTcs = null;
             _confirmationTcs?.TrySetResult(false);
@@ -3134,7 +3156,6 @@ namespace Fujify.ViewModels
         public ICommand OpenFileCommand { get; }
         public ICommand OpenFolderCommand { get; }
         public ICommand OpenPreferencesCommand { get; }
-        public ICommand OpenAboutCommand { get; }
         public ICommand OpenHelpCommand { get; }
         public ICommand OpenUpdateCommand { get; }
         public ICommand ReportBugCommand { get; }
@@ -4215,18 +4236,6 @@ namespace Fujify.ViewModels
                 await _dialogService.ShowPreferencesDialogAsync(OwnerWindow);
             }
             RefreshSettings();
-        }
-
-        private async Task ExecuteOpenAboutAsync()
-        {
-            if (IsPhoneLayout || Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.ISingleViewApplicationLifetime)
-            {
-                ShowAboutModal();
-            }
-            else
-            {
-                await _dialogService.ShowAboutDialogAsync(OwnerWindow);
-            }
         }
 
         private void ExecuteOpenHelp()

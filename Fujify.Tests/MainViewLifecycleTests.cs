@@ -46,6 +46,13 @@ namespace Fujify.Tests
             return XDocument.Load(path);
         }
 
+        private static XDocument LoadPreferencesAxaml()
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, "TestContent", "PreferencesWindow.axaml");
+            Assert.True(File.Exists(path), $"Preferences markup not found at {path}");
+            return XDocument.Load(path);
+        }
+
         [Fact]
         public void PreferencesPanel_DoesNotBindTheLazyViewModelAtStartup()
         {
@@ -68,6 +75,43 @@ namespace Fujify.Tests
             vm.ShowPreferencesModal();
 
             Assert.NotNull(GetPrivateField(vm, "_preferences"));
+        }
+
+        [Fact]
+        public void AboutEntryPoint_LivesInSettingsAndNotInTheHeaders()
+        {
+            XDocument doc = LoadMainViewAxaml();
+            XElement prefsRoot = doc.Descendants().Single(e =>
+                (string?)e.Attribute(Xaml + "Name") == "PreferencesRootGrid");
+
+            var aboutButtons = doc.Descendants()
+                .Where(e => (string?)e.Attribute("Command") == "{Binding OpenAboutCommand}")
+                .ToList();
+
+            Assert.Single(aboutButtons);
+            Assert.Contains(prefsRoot, aboutButtons[0].Ancestors());
+            Assert.Equal("{loc:Loc About}", (string?)aboutButtons[0].Attribute("Content"));
+            Assert.Equal("{loc:Loc AboutFujifier}", (string?)aboutButtons[0].Attribute("AutomationProperties.Name"));
+        }
+
+        [Fact]
+        public void AboutEntryPoint_IsOnTheDesktopSettingsUpdatesTab()
+        {
+            XDocument doc = LoadPreferencesAxaml();
+
+            var aboutButtons = doc.Descendants()
+                .Where(e => (string?)e.Attribute("Command") == "{Binding OpenAboutCommand}")
+                .ToList();
+
+            Assert.Single(aboutButtons);
+            Assert.Equal("{loc:Loc About}", (string?)aboutButtons[0].Attribute("Content"));
+        }
+
+        [Fact]
+        public void AboutCommand_IsOwnedByTheSettingsViewModelOnly()
+        {
+            Assert.Null(typeof(MainViewModel).GetProperty("OpenAboutCommand"));
+            Assert.NotNull(typeof(PreferencesViewModel).GetProperty("OpenAboutCommand"));
         }
 
         [Fact]
