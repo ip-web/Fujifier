@@ -46,6 +46,7 @@ namespace Fujify.ViewModels
         bool SupportsRedEye { get; }
         bool IsFullEditorMode { get; }
         bool IsFilmRecipeMode { get; }
+        bool IsFilmBrowserExpanded { get; set; }
         EditorWorkMode WorkMode { get; set; }
         bool IsCropMode { get; set; }
         bool IsMaskMode { get; set; }
@@ -78,32 +79,21 @@ namespace Fujify.ViewModels
         private const double MaxInspectorWidth = PhotoEditorViewModel.MaxInspectorWidth;
         private const double DefaultInspectorWidth = PhotoEditorViewModel.DefaultInspectorWidth;
 
-        private static readonly string[] FullEditorAccordionKeys =
-        [
-            Keys.FilmSimulation,
-            Keys.WhiteBalance,
-            Keys.Tone,
-            Keys.ColorEffects,
-            Keys.ToneCurve,
-            Keys.HslMixer,
-            Keys.PointColor,
-            Keys.ColorGrading,
-            Keys.Calibration,
-            Keys.Detail,
-            Keys.CropQuick,
-            Keys.LensCorrection,
-            Keys.Transform
-        ];
+        private static readonly IReadOnlyList<string> FullEditorAccordionKeys =
+            EditorSectionRegistry.All
+                .Where(d => d.Accordion == EditorAccordionGroup.FullEditor)
+                .Select(d => d.Key)
+                .ToList();
 
-        private readonly HashSet<string> _expandedSections = new(StringComparer.Ordinal)
-        {
-            Keys.FilmSimulation,
-            Keys.RecipeWhiteBalance,
-            Keys.RecipeToneEffects,
-            Keys.WhiteBalance,
-            Keys.Tone,
-            Keys.ColorEffects
-        };
+        private static readonly IReadOnlyList<string> RecipeAccordionKeys =
+            EditorSectionRegistry.All
+                .Where(d => d.Accordion == EditorAccordionGroup.Recipe)
+                .Select(d => d.Key)
+                .ToList();
+
+        private readonly HashSet<string> _expandedSections = new(
+            EditorSectionRegistry.All.Where(d => d.StartsExpanded).Select(d => d.Key),
+            StringComparer.Ordinal);
 
         private bool _isRecipesSectionExpanded = true;
         public bool IsRecipesSectionExpanded
@@ -265,10 +255,10 @@ namespace Fujify.ViewModels
             set => SetSectionExpanded(Keys.Transform, value);
         }
 
-        public bool HasAnySectionExpanded => FullEditorAccordionKeys.Any(k => _expandedSections.Contains(k)) ||
-                                             _expandedSections.Contains(Keys.RecipeWhiteBalance) ||
-                                             _expandedSections.Contains(Keys.RecipeToneEffects) ||
-                                             IsRecipesSectionExpanded;
+        public bool HasAnySectionExpanded =>
+            FullEditorAccordionKeys.Any(k => _expandedSections.Contains(k)) ||
+            RecipeAccordionKeys.Any(k => _expandedSections.Contains(k)) ||
+            IsRecipesSectionExpanded;
 
         public string FoldAllButtonLabel => HasAnySectionExpanded ? "Fold All" : "Expand";
 
@@ -315,8 +305,7 @@ namespace Fujify.ViewModels
                 else
                 {
                     foreach (var k in FullEditorAccordionKeys) _expandedSections.Add(k);
-                    _expandedSections.Add(Keys.RecipeWhiteBalance);
-                    _expandedSections.Add(Keys.RecipeToneEffects);
+                    foreach (var k in RecipeAccordionKeys) _expandedSections.Add(k);
                     IsRecipesSectionExpanded = true;
                 }
                 PersistAndRaiseSections();
@@ -400,6 +389,11 @@ namespace Fujify.ViewModels
                         OnPropertyChanged(nameof(IsMobileOverflowOpen));
                         OnPropertyChanged(nameof(IsMobileCurveEditorOpen));
                     }
+                    else
+                    {
+                        NormalizeActiveMobileTab();
+                        EnsureFilmBrowserExpanded();
+                    }
                     RaiseMobileLayoutProperties();
                 }
             }
@@ -421,7 +415,7 @@ namespace Fujify.ViewModels
             }
         }
 
-        private string _activeMobileTab = "Film";
+        private string _activeMobileTab = EditorMobileTabs.Film;
         public string ActiveMobileTab
         {
             get => _activeMobileTab;
@@ -477,42 +471,65 @@ namespace Fujify.ViewModels
         public bool IsFilmstripBarVisible => _host.HasPhotos && !(IsMobileLayout && (IsMobileDrawerOpen || IsMobileCurveEditorOpen));
         public bool ShowMobileFloatingHistogram => IsMobileLayout && _host.HasSelectedPhoto && IsMobileHistogramVisible;
 
-        public bool IsMobileTabFilm => IsMobileDrawerOpen && ActiveMobileTab == "Film";
-        public bool IsMobileTabCrop => IsMobileDrawerOpen && ActiveMobileTab == "Crop";
-        public bool IsMobileTabLight => IsMobileDrawerOpen && ActiveMobileTab == "Light";
-        public bool IsMobileTabColor => IsMobileDrawerOpen && ActiveMobileTab == "Color";
-        public bool IsMobileTabEffects => IsMobileDrawerOpen && ActiveMobileTab == "Effects";
-        public bool IsMobileTabDetail => IsMobileDrawerOpen && ActiveMobileTab == "Detail";
-        public bool IsMobileTabGrading => IsMobileDrawerOpen && ActiveMobileTab == "Grading";
-        public bool IsMobileTabOptics => IsMobileDrawerOpen && ActiveMobileTab == "Optics";
-        public bool IsMobileTabMask => IsMobileDrawerOpen && ActiveMobileTab == "Mask";
-        public bool IsMobileTabHeal => IsMobileDrawerOpen && ActiveMobileTab == "Heal";
+        public bool IsMobileTabFilm => IsMobileTabActive(EditorMobileTabs.Film);
+        public bool IsMobileTabCrop => IsMobileTabActive(EditorMobileTabs.Crop);
+        public bool IsMobileTabLight => IsMobileTabActive(EditorMobileTabs.Light);
+        public bool IsMobileTabColor => IsMobileTabActive(EditorMobileTabs.Color);
+        public bool IsMobileTabEffects => IsMobileTabActive(EditorMobileTabs.Effects);
+        public bool IsMobileTabDetail => IsMobileTabActive(EditorMobileTabs.Detail);
+        public bool IsMobileTabGrading => IsMobileTabActive(EditorMobileTabs.Grading);
+        public bool IsMobileTabOptics => IsMobileTabActive(EditorMobileTabs.Optics);
+        public bool IsMobileTabMask => IsMobileTabActive(EditorMobileTabs.Mask);
+        public bool IsMobileTabHeal => IsMobileTabActive(EditorMobileTabs.Heal);
 
-        public bool IsFilmOrRecipesBlockVisible => !IsMobileLayout || ActiveMobileTab == "Film";
-        public bool IsFilmRecipesPanelVisible => IsFilmOrRecipesBlockVisible && _host.IsFilmRecipeMode;
-        public bool IsEditorPresetsPanelVisible => IsFilmOrRecipesBlockVisible && _host.IsFullEditorMode;
-        public bool IsDesktopCropCardVisible => _host.IsCropMode && (!IsMobileLayout || ActiveMobileTab == "Crop");
-        public bool IsDesktopMaskCardVisible => _host.IsMaskMode && (!IsMobileLayout || ActiveMobileTab == "Mask");
-        public bool IsDesktopSpotCardVisible => _host.IsSpotMode && (!IsMobileLayout || ActiveMobileTab == "Heal");
-        public bool IsDesktopRedEyeCardVisible => _host.IsRedEyeMode && (!IsMobileLayout || ActiveMobileTab == "Heal");
-        public bool IsHealSubModeBarVisible => IsMobileLayout && ActiveMobileTab == "Heal";
+        private bool IsMobileTabActive(string tab) =>
+            IsMobileDrawerOpen && string.Equals(ActiveMobileTab, tab, StringComparison.Ordinal);
+
+        // Effects and Detail are the only tabs whose availability changes with
+        // the mode, so they are the only rail buttons with an IsVisible binding.
+        public bool IsMobileTabEffectsAvailable =>
+            EditorMobileTabs.IsAvailable(EditorMobileTabs.Effects, CurrentMode);
+        public bool IsMobileTabDetailAvailable =>
+            EditorMobileTabs.IsAvailable(EditorMobileTabs.Detail, CurrentMode);
+
+        public bool IsFilmOrRecipesBlockVisible => IsSectionVisible(EditorSectionRegistry.FilmSimulation);
+        public bool IsFilmRecipesPanelVisible => IsSectionVisible(EditorSectionRegistry.SavedRecipes);
+        public bool IsEditorPresetsPanelVisible => IsSectionVisible(EditorSectionRegistry.SavedPresets);
+        public bool IsDesktopCropCardVisible => _host.IsCropMode && (!IsMobileLayout || ActiveMobileTab == EditorMobileTabs.Crop);
+        public bool IsDesktopMaskCardVisible => _host.IsMaskMode && (!IsMobileLayout || ActiveMobileTab == EditorMobileTabs.Mask);
+        public bool IsDesktopSpotCardVisible => _host.IsSpotMode && (!IsMobileLayout || ActiveMobileTab == EditorMobileTabs.Heal);
+        public bool IsDesktopRedEyeCardVisible => _host.IsRedEyeMode && (!IsMobileLayout || ActiveMobileTab == EditorMobileTabs.Heal);
+        public bool IsHealSubModeBarVisible => IsMobileLayout && ActiveMobileTab == EditorMobileTabs.Heal;
         public bool IsEditToolActive => !_host.IsCropMode && !_host.IsSpotMode && !_host.IsRedEyeMode && !_host.IsMaskMode;
 
-        public bool IsFullEditorWbVisible => !IsMobileLayout || ActiveMobileTab == "Color";
-        public bool IsFullEditorToneVisible => !IsMobileLayout || ActiveMobileTab == "Light";
-        public bool IsFullEditorToneCurveVisible => !IsMobileLayout || ActiveMobileTab == "Light";
-        public bool IsFullEditorColorEffectsVisible => !IsMobileLayout || ActiveMobileTab == "Color" || ActiveMobileTab == "Effects";
-        public bool IsFullEditorHslMixerVisible => !IsMobileLayout || ActiveMobileTab == "Color";
-        public bool IsFullEditorPointColorVisible => !IsMobileLayout || ActiveMobileTab == "Color";
-        public bool IsFullEditorGradingVisible => !IsMobileLayout || ActiveMobileTab == "Grading";
-        public bool IsFullEditorCalibrationVisible => !IsMobileLayout || ActiveMobileTab == "Grading";
-        public bool IsFullEditorDetailVisible => !IsMobileLayout || ActiveMobileTab == "Detail";
-        public bool IsFullEditorCropQuickVisible => !_host.IsCropMode && !IsMobileLayout;
-        public bool IsFullEditorLensBlurVisible => !IsMobileLayout || ActiveMobileTab == "Optics";
-        public bool IsFullEditorLensCorrectionVisible => !IsMobileLayout || ActiveMobileTab == "Optics";
-        public bool IsFullEditorTransformVisible => !IsMobileLayout || ActiveMobileTab == "Optics";
-        public bool IsRecipeWbBlockVisible => !IsMobileLayout || ActiveMobileTab == "Color";
-        public bool IsRecipeToneBlockVisible => !IsMobileLayout || ActiveMobileTab == "Light" || ActiveMobileTab == "Effects" || ActiveMobileTab == "Detail";
+        public bool IsFullEditorWbVisible => IsSectionVisible(EditorSectionRegistry.WhiteBalance);
+        public bool IsFullEditorToneVisible => IsSectionVisible(EditorSectionRegistry.Tone);
+        public bool IsFullEditorToneCurveVisible => IsSectionVisible(EditorSectionRegistry.ToneCurve);
+        public bool IsFullEditorColorEffectsVisible => IsSectionVisible(EditorSectionRegistry.ColorEffects);
+        public bool IsFullEditorHslMixerVisible => IsSectionVisible(EditorSectionRegistry.HslMixer);
+        public bool IsFullEditorPointColorVisible => IsSectionVisible(EditorSectionRegistry.PointColor);
+        public bool IsFullEditorGradingVisible => IsSectionVisible(EditorSectionRegistry.ColorGrading);
+        public bool IsFullEditorCalibrationVisible => IsSectionVisible(EditorSectionRegistry.Calibration);
+        public bool IsFullEditorDetailVisible => IsSectionVisible(EditorSectionRegistry.Detail);
+        public bool IsFullEditorCropQuickVisible =>
+            !_host.IsCropMode && IsSectionVisible(EditorSectionRegistry.CropQuick);
+        public bool IsFullEditorLensCorrectionVisible => IsSectionVisible(EditorSectionRegistry.LensCorrection);
+        public bool IsFullEditorTransformVisible => IsSectionVisible(EditorSectionRegistry.Transform);
+        public bool IsRecipeWbBlockVisible => IsSectionVisible(EditorSectionRegistry.RecipeWhiteBalance);
+        public bool IsRecipeToneBlockVisible => IsSectionVisible(EditorSectionRegistry.RecipeToneEffects);
+
+        /// <summary>
+        /// The compact Film combo and the thumbnail browser select the same
+        /// films. On mobile in recipe mode only the browser is shown (it is
+        /// expanded when that context opens), so the Film tab has one picker.
+        /// </summary>
+        public bool IsFilmComboVisible => !(IsMobileLayout && _host.IsFilmRecipeMode);
+
+        private EditorWorkMode CurrentMode =>
+            _host.IsFilmRecipeMode ? EditorWorkMode.FilmRecipe : EditorWorkMode.FullEditor;
+
+        private bool IsSectionVisible(string key) =>
+            EditorSectionRegistry.IsSectionVisible(key, CurrentMode, IsMobileLayout, ActiveMobileTab);
 
         public ICommand SelectMobileTabCommand { get; private set; } = null!;
         public ICommand CloseMobileDrawerCommand { get; private set; } = null!;
@@ -579,22 +596,22 @@ namespace Fujify.ViewModels
         {
             switch (tool)
             {
-                case "Edit":
+                case EditorToolKeys.Edit:
                     ExitInteractiveToolModesForSliders();
                     break;
-                case "Crop":
+                case EditorToolKeys.Crop:
                     if (!_host.HasSelectedPhoto) return;
                     _host.IsCropMode = true;
                     break;
-                case "Heal":
+                case EditorToolKeys.Heal:
                     if (!_host.CanUseRetouch) return;
                     _host.IsSpotMode = true;
                     break;
-                case "RedEye":
+                case EditorToolKeys.RedEye:
                     if (!_host.CanUseRetouch || !_host.SupportsRedEye) return;
                     _host.IsRedEyeMode = true;
                     break;
-                case "Mask":
+                case EditorToolKeys.Mask:
                     if (!_host.CanUseMasks) return;
                     _host.IsMaskMode = true;
                     break;
@@ -604,15 +621,16 @@ namespace Fujify.ViewModels
         public void SelectMobileTab(string tab)
         {
             if (string.IsNullOrWhiteSpace(tab)) return;
+            if (!EditorMobileTabs.IsAvailable(tab, CurrentMode)) return;
             IsMobileOverflowOpen = false;
             IsMobileCurveEditorOpen = false;
 
             if (IsMobileDrawerOpen && string.Equals(ActiveMobileTab, tab, StringComparison.Ordinal))
             {
                 IsMobileDrawerOpen = false;
-                if (tab == "Crop" && _host.IsCropMode) _host.IsCropMode = false;
-                if (tab == "Mask" && _host.IsMaskMode) _host.IsMaskMode = false;
-                if (tab == "Heal" && (_host.IsSpotMode || _host.IsRedEyeMode))
+                if (tab == EditorMobileTabs.Crop && _host.IsCropMode) _host.IsCropMode = false;
+                if (tab == EditorMobileTabs.Mask && _host.IsMaskMode) _host.IsMaskMode = false;
+                if (tab == EditorMobileTabs.Heal && (_host.IsSpotMode || _host.IsRedEyeMode))
                 {
                     _host.IsSpotMode = false;
                     _host.IsRedEyeMode = false;
@@ -625,7 +643,7 @@ namespace Fujify.ViewModels
 
             switch (tab)
             {
-                case "Film":
+                case EditorMobileTabs.Film:
                     if (_host.IsCropMode) _host.IsCropMode = false;
                     if (_host.IsMaskMode) _host.IsMaskMode = false;
                     if (_host.IsSpotMode) _host.IsSpotMode = false;
@@ -633,25 +651,25 @@ namespace Fujify.ViewModels
                     _expandedSections.Add(Keys.FilmSimulation);
                     PersistAndRaiseSections();
                     break;
-                case "Crop":
+                case EditorMobileTabs.Crop:
                     if (_host.HasSelectedPhoto && !_host.IsCropMode) _host.IsCropMode = true;
                     break;
-                case "Mask":
+                case EditorMobileTabs.Mask:
                     if (!_host.Controls.MasksEnabled) return;
                     if (_host.HasSelectedPhoto && !_host.IsMaskMode) _host.IsMaskMode = true;
                     break;
-                case "Heal":
+                case EditorMobileTabs.Heal:
                     if (!_host.Controls.RetouchEnabled) return;
                     if (_host.HasSelectedPhoto && !_host.IsSpotMode && !_host.IsRedEyeMode) _host.IsSpotMode = true;
                     break;
-                case "Light":
+                case EditorMobileTabs.Light:
                     ExitInteractiveToolModesForSliders();
                     _expandedSections.Add(Keys.Tone);
                     _expandedSections.Add(Keys.ToneCurve);
                     _expandedSections.Add(Keys.RecipeToneEffects);
                     PersistAndRaiseSections();
                     break;
-                case "Color":
+                case EditorMobileTabs.Color:
                     ExitInteractiveToolModesForSliders();
                     _expandedSections.Add(Keys.WhiteBalance);
                     _expandedSections.Add(Keys.ColorEffects);
@@ -660,32 +678,60 @@ namespace Fujify.ViewModels
                     _expandedSections.Add(Keys.RecipeWhiteBalance);
                     PersistAndRaiseSections();
                     break;
-                case "Effects":
+                case EditorMobileTabs.Effects:
                     ExitInteractiveToolModesForSliders();
                     _expandedSections.Add(Keys.ColorEffects);
                     _expandedSections.Add(Keys.RecipeToneEffects);
                     PersistAndRaiseSections();
                     break;
-                case "Detail":
+                case EditorMobileTabs.Detail:
                     ExitInteractiveToolModesForSliders();
                     _expandedSections.Add(Keys.Detail);
                     _expandedSections.Add(Keys.RecipeToneEffects);
                     PersistAndRaiseSections();
                     break;
-                case "Grading":
+                case EditorMobileTabs.Grading:
                     ExitInteractiveToolModesForSliders();
                     if (_host.IsFilmRecipeMode) _host.WorkMode = EditorWorkMode.FullEditor;
                     _expandedSections.Add(Keys.ColorGrading);
                     _expandedSections.Add(Keys.Calibration);
                     PersistAndRaiseSections();
                     break;
-                case "Optics":
+                case EditorMobileTabs.Optics:
                     ExitInteractiveToolModesForSliders();
                     if (_host.IsFilmRecipeMode) _host.WorkMode = EditorWorkMode.FullEditor;
                     _expandedSections.Add(Keys.LensCorrection);
                     _expandedSections.Add(Keys.Transform);
                     PersistAndRaiseSections();
                     break;
+            }
+        }
+
+        /// <summary>
+        /// Keeps the active tab inside the current mode's rail and, on mobile
+        /// in recipe mode, opens the film browser so hiding the compact combo
+        /// never hides the only film picker.
+        /// </summary>
+        internal void OnEditorModeChanged()
+        {
+            NormalizeActiveMobileTab();
+            EnsureFilmBrowserExpanded();
+            RaiseMobileLayoutProperties();
+        }
+
+        internal void NormalizeActiveMobileTab()
+        {
+            if (EditorMobileTabs.IsAvailable(ActiveMobileTab, CurrentMode)) return;
+            ActiveMobileTab = ActiveMobileTab is EditorMobileTabs.Effects or EditorMobileTabs.Detail
+                ? EditorMobileTabs.Light
+                : EditorMobileTabs.Film;
+        }
+
+        private void EnsureFilmBrowserExpanded()
+        {
+            if (IsMobileLayout && _host.IsFilmRecipeMode && !_host.IsFilmBrowserExpanded)
+            {
+                _host.IsFilmBrowserExpanded = true;
             }
         }
 
@@ -739,9 +785,12 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsMobileTabOptics));
             OnPropertyChanged(nameof(IsMobileTabMask));
             OnPropertyChanged(nameof(IsMobileTabHeal));
+            OnPropertyChanged(nameof(IsMobileTabEffectsAvailable));
+            OnPropertyChanged(nameof(IsMobileTabDetailAvailable));
             OnPropertyChanged(nameof(IsFilmOrRecipesBlockVisible));
             OnPropertyChanged(nameof(IsFilmRecipesPanelVisible));
             OnPropertyChanged(nameof(IsEditorPresetsPanelVisible));
+            OnPropertyChanged(nameof(IsFilmComboVisible));
             _host.NotifyActiveEditorPresetChanged();
             RaiseToolVisibilityProperties();
             OnPropertyChanged(nameof(IsFullEditorWbVisible));
@@ -754,7 +803,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFullEditorCalibrationVisible));
             OnPropertyChanged(nameof(IsFullEditorDetailVisible));
             OnPropertyChanged(nameof(IsFullEditorCropQuickVisible));
-            OnPropertyChanged(nameof(IsFullEditorLensBlurVisible));
             OnPropertyChanged(nameof(IsFullEditorLensCorrectionVisible));
             OnPropertyChanged(nameof(IsFullEditorTransformVisible));
             OnPropertyChanged(nameof(IsRecipeWbBlockVisible));

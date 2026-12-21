@@ -2339,13 +2339,12 @@ namespace Fujify.ViewModels
                     IsSaveRecipePromptOpen = false;
                     OnPropertyChanged(nameof(IsFilmRecipeMode));
                     OnPropertyChanged(nameof(IsFullEditorMode));
-                    OnPropertyChanged(nameof(IsFilmRecipesPanelVisible));
-                    OnPropertyChanged(nameof(IsEditorPresetsPanelVisible));
                     OnPropertyChanged(nameof(HasActiveEditorPreset));
                     OnPropertyChanged(nameof(IsDesktopHistogramVisible));
                     OnPropertyChanged(nameof(VisibleOfficialFilmOptions));
                     OnPropertyChanged(nameof(VisibleFilmOptions));
                     OnPropertyChanged(nameof(SelectedFilmOption));
+                    _sections.OnEditorModeChanged();
                 }
             }
         }
@@ -3273,7 +3272,7 @@ namespace Fujify.ViewModels
                     {
                         _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
                     }
-                    if (value) NotifyToolModeActivatedForMobile("Crop");
+                    if (value) NotifyToolModeActivatedForMobile(EditorMobileTabs.Crop);
                     else RaiseMobileLayoutProperties();
                     RaiseToolVisibilityProperties();
                     IsFitZoom = true;

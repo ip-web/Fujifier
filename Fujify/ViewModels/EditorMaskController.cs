@@ -93,8 +93,8 @@ namespace Fujify.ViewModels
                         if (_host.IsCropMode) _host.IsCropMode = false;
                         if (_host.IsSpotMode) _host.IsSpotMode = false;
                         if (_host.IsRedEyeMode) _host.IsRedEyeMode = false;
-                        if (_host.IsFilmRecipeMode) _host.SetEditorModeCommand.Execute("FullEditor");
-                        _host.NotifyToolModeActivatedForMobile("Mask");
+                        if (_host.IsFilmRecipeMode) _host.SetEditorModeCommand.Execute(EditorModeKeys.FullEditor);
+                        _host.NotifyToolModeActivatedForMobile(EditorMobileTabs.Mask);
                     }
                     else
                     {

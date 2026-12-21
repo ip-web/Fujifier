@@ -84,9 +84,13 @@ namespace Fujify.ViewModels
         public bool IsMobileTabMask => _sections.IsMobileTabMask;
         public bool IsMobileTabHeal => _sections.IsMobileTabHeal;
 
+        public bool IsMobileTabEffectsAvailable => _sections.IsMobileTabEffectsAvailable;
+        public bool IsMobileTabDetailAvailable => _sections.IsMobileTabDetailAvailable;
+
         public bool IsFilmOrRecipesBlockVisible => _sections.IsFilmOrRecipesBlockVisible;
         public bool IsFilmRecipesPanelVisible => _sections.IsFilmRecipesPanelVisible;
         public bool IsEditorPresetsPanelVisible => _sections.IsEditorPresetsPanelVisible;
+        public bool IsFilmComboVisible => _sections.IsFilmComboVisible;
         public bool IsDesktopCropCardVisible => _sections.IsDesktopCropCardVisible;
         public bool IsDesktopMaskCardVisible => _sections.IsDesktopMaskCardVisible;
         public bool IsDesktopSpotCardVisible => _sections.IsDesktopSpotCardVisible;
@@ -104,7 +108,6 @@ namespace Fujify.ViewModels
         public bool IsFullEditorCalibrationVisible => _sections.IsFullEditorCalibrationVisible;
         public bool IsFullEditorDetailVisible => _sections.IsFullEditorDetailVisible;
         public bool IsFullEditorCropQuickVisible => _sections.IsFullEditorCropQuickVisible;
-        public bool IsFullEditorLensBlurVisible => _sections.IsFullEditorLensBlurVisible;
         public bool IsFullEditorLensCorrectionVisible => _sections.IsFullEditorLensCorrectionVisible;
         public bool IsFullEditorTransformVisible => _sections.IsFullEditorTransformVisible;
         public bool IsRecipeWbBlockVisible => _sections.IsRecipeWbBlockVisible;
