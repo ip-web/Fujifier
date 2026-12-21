@@ -1228,7 +1228,6 @@ The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
 | macOS universal | CI `apple` (lipo) | static only | symbols, fingerprint | lipo output load |
 | iOS device | CI `apple` | built only: no iPhone on a hosted runner | static archive symbols, link | link/run on an iPhone |
 | iOS simulator | CI `apple` | not obtained: the app launches (pid reported) then exits ~13 s later with no managed stdout and no result file in its data container (runs `48720336436`, `49043629989`); startup failure not yet diagnosed | symbols, fingerprint, static link | simulator load; static link with the `-u` roots |
-| iOS xcframework | CI `apple` | packaged only | archive symbols | .NET iOS xcframework head packaging |
 | Android arm64-v8a / x86_64 | `build-greycard-ffi-android.ps1`; CI `greycard-android` (tags and `workflow_dispatch`) | built only: no Android device or emulator on the hosted runner | symbols, fingerprint, ABI immediate, APK packaging | load on an Android device with the new `.so` |
 
 The Android row is built in CI by the `greycard-android` job in
@@ -3030,7 +3029,6 @@ Cargo slices (all built on the macOS runners; nothing is committed):
 | macOS universal | `lipo` of the two | `greycard-ffi-osx-universal` |
 | iOS device | `aarch64-apple-ios` | `greycard-ffi-ios-arm64` |
 | iOS simulator | `aarch64-apple-ios-sim` + `x86_64-apple-ios`, lipo'd | `greycard-ffi-iossim-universal` |
-| iOS xcframework | device + simulator archives | `greycard-ffi-ios-xcframework` |
 
 Build one slice locally (install the Rust target first with
 `rustup target add <triple>`):
@@ -3046,7 +3044,7 @@ is absent, so an Apple build cannot silently compile without its GPU backend.
 The script stages `libgreycard_ffi.dylib`/`.a` under `stage/<rid>/`; it never
 copies into the app.
 
-CI: the `apple` job of `greycard-ffi-platforms.yml` produces all six artifacts
+CI: the `apple` job of `greycard-ffi-platforms.yml` produces all five artifacts
 above (14-day retention); the `greycard-apple` job of `multiplatform.yml`
 produces the macOS arm64/x64, iOS device and iOS simulator archives (7-day
 retention).
@@ -3054,8 +3052,7 @@ retention).
 `scripts/fetch-greycard-ci-artifacts.ps1` downloads the latest successful run
 and places the macOS dylibs in `Fujify/libs/osx-<arch>/` (and
 `osx-universal/`) and the iOS archives in `Fujify.iOS/Frameworks/` as
-`libgreycard_ffi.a` (device) and `libgreycard_ffi_sim.a` (simulator); the
-xcframework goes to `Fujify.iOS/Frameworks/GreyCardFFI.xcframework`. Every
+`libgreycard_ffi.a` (device) and `libgreycard_ffi_sim.a` (simulator). Every
 placed file is verified with `scripts/ci/verify-greycard-library.py`, and the
 script fails if anything it wrote is not git-ignored.
 
@@ -3135,6 +3132,20 @@ either clear that or record the new failure.
   line `... from os-proc-available`, drag sliders, pinch around a detail, lift
   one finger and pan without a jump, and open a 60 MP RAW without a memory
   kill.
+
+### Unverified on Apple hardware
+
+None of these has run in this environment (no Mac, iPhone or iPad). Each needs
+real hardware; the check is what proves it.
+
+| Needs | Check that proves it |
+|---|---|
+| Metal adapter up on macOS | Open a RAW in the editor: the capsule reads `GPU: <adapter> · Metal · single-pass` (or `two-pass`) and the host log has `viewport memory budget <N> MiB from host-statistics`. The CI `--family apple` preflight only proves Metal is compiled in. |
+| Metal adapter up on iOS | On a device, open a RAW: the capsule shows Metal and the budget line says `from os-proc-available`. |
+| `os_proc_available_memory()` returns a sane value on device | The host log `viewport memory budget <N> MiB from os-proc-available`: N > 0 and no larger than the device's installed RAM (it is jetsam headroom, not total RAM). `from system` means the process figure was unavailable (`os_proc_available_memory` returned 0, e.g. in an app extension, or the call failed); the `[IosMemory] os_proc_available_memory failed: ...` log appears only when the call threw. The iOS native self-test does not call this code. |
+| Real trackpad magnify delivery | Mac with a trackpad, two-finger pinch over the image: focal zoom around the cursor, one crisp settle on lift, no double zoom (manual checklist item 1 below). |
+| Pinch plus two-finger scroll does not double-zoom | Interleave a pinch and a scroll: the wheel handler is suppressed from magnify Started to Ended, so the image zooms once (manual checklist item 2 below). |
+| A 60 MP RAW opens on iOS without a memory kill | Open the 60 MP RAW on the device: no jetsam kill in the device log, the budget line appears, and the FFI's integrated-mobile source cap applies before upload. |
 
 ## Apple gestures (macOS trackpad, iOS touch)
 

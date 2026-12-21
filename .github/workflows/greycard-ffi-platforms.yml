@@ -191,16 +191,6 @@ jobs:
           lipo -create stage/iossim-arm64/libgreycard_ffi.dylib stage/iossim-x64/libgreycard_ffi.dylib \
             -output stage/iossim-universal/libgreycard_ffi.dylib
 
-      - name: Create GreyCardFFI.xcframework
-        run: |
-          mkdir -p stage/ios-xcframework
-          xcodebuild -create-xcframework \
-            -library stage/ios-arm64/libgreycard_ffi.a \
-            -library stage/iossim-universal/libgreycard_ffi.a \
-            -output stage/ios-xcframework/GreyCardFFI.xcframework
-          ditto -c -k --keepParent stage/ios-xcframework/GreyCardFFI.xcframework \
-            stage/ios-xcframework/GreyCardFFI.xcframework.zip
-
       - name: Native smoke tests
         run: |
           cargo test --manifest-path native/greycard_ffi/Cargo.toml \
@@ -249,13 +239,6 @@ jobs:
         with:
           name: greycard-ffi-iossim-universal
           path: stage/iossim-universal/
-          retention-days: 14
-
-      - name: Upload iOS xcframework artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: greycard-ffi-ios-xcframework
-          path: stage/ios-xcframework/
           retention-days: 14
 
   windows:
@@ -364,6 +347,7 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
+          # "Prepare Xcode and workloads" deletes global.json, so the pin does not apply.
           dotnet-version: "11.0.x"
 
       - name: Prepare Xcode and workloads
@@ -538,11 +522,11 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: "11.0.x"
+          dotnet-version: "11.0.101"
 
       - name: Build Linux head
         run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r linux-x64 \
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r linux-x64 \
             --self-contained true -o publish/linux-x64
           test -f publish/linux-x64/libs/linux-x64/libgreycard_ffi.so
 
@@ -581,11 +565,11 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: "11.0.x"
+          dotnet-version: "11.0.101"
 
       - name: Build Windows head
         run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-x64 \
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r win-x64 \
             --self-contained true -o publish/win-x64
           test -f publish/win-x64/libs/win-x64/greycard_ffi.dll
 
@@ -624,11 +608,11 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: "11.0.x"
+          dotnet-version: "11.0.101"
 
       - name: Build Windows ARM64 head
         run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-arm64 \
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r win-arm64 \
             --self-contained true -o publish/win-arm64
           test -f publish/win-arm64/libs/win-arm64/greycard_ffi.dll
 

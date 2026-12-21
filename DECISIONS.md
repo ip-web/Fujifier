@@ -216,3 +216,24 @@ Reset/clear audit:
 - `CopySettingsMask` copies, never zeroes: the WB shift rides the White
   Balance group, the film block rides Film Effects, and the four S41 fields
   have no group and are neither copied nor cleared (unchanged).
+
+## D15 - `EditorViewportRenderingDesc` is machine translated, not reviewed
+
+`Fujify/Localization/translation-review.json` listed
+`EditorViewportRenderingDesc` under `reviewed` for all 11 non-English
+languages. The English string was reworded after those translations were
+written, and no native speaker has reviewed the reworded value; the manifest's
+own policy (`:13-14`) reserves `reviewed` for a "trusted pre-existing human
+translation".
+
+**Decision:** mark the key `machine` in all 11 languages. Machine counts become
+236 (fr/es/de) and 215 (the other eight). Every language already had machine
+entries, so no language's MT badge flips from reviewed to machine because of
+this: the badge only reports that a language still has machine entries
+(`LocalizationManager.IsMachineTranslatedLanguage`). `machineTranslation.reviewStatus`
+stays `pending` while machine entries remain. The English string is unchanged.
+
+**Alternative rejected:** keep the `reviewed` claim - it would assert a human
+review that did not happen. **Also rejected:** restore the old English wording -
+the new wording is accurate and generic. After a native review, the entries go
+back to `reviewed` (the reverse of this change).

@@ -393,7 +393,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '11.0.x'
+          dotnet-version: '11.0.101'
 
       - name: Download GreyCard (win-x64)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -462,11 +462,11 @@ jobs:
 
       - name: Publish Windows Desktop x64
         run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-x64 --self-contained true -o ./publish/win-x64
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r win-x64 --self-contained true -o ./publish/win-x64
 
       - name: Publish Windows Desktop ARM64
         run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-arm64 --self-contained true -o ./publish/win-arm64
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r win-arm64 --self-contained true -o ./publish/win-arm64
 
       - name: Assert GreyCard in the published Windows heads
         shell: pwsh
@@ -516,7 +516,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '11.0.x'
+          dotnet-version: '11.0.101'
 
       - name: Download GreyCard (linux-x64)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -556,7 +556,7 @@ jobs:
       - name: Publish Linux Desktop x64
         run: |
           dotnet restore Fujify/Fujify.csproj -r linux-x64
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r linux-x64 --self-contained true --no-restore -o ./publish/linux-x64
+          dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r linux-x64 --self-contained true --no-restore -o ./publish/linux-x64
           cp Fujify/libs/linux-x64/*.so ./publish/linux-x64/ 2>/dev/null || true
 
       - name: Assert GreyCard in the published Linux head
@@ -602,7 +602,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '11.0.x'
+          dotnet-version: '11.0.101'
 
       - name: Download GreyCard (osx-arm64)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -720,7 +720,7 @@ jobs:
       - name: Setup .NET with Workloads
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '11.0.x'
+          dotnet-version: '11.0.101'
 
       - name: Install Android Workload
         run: dotnet workload install android
@@ -906,6 +906,7 @@ jobs:
       - name: Setup .NET with Workloads
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
+          # This job deletes global.json, so the 11.0.101 pin does not apply.
           dotnet-version: '11.0.x'
 
       - name: Install iOS Workload
