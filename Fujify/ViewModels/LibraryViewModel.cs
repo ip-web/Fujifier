@@ -35,7 +35,9 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Common;
+using Fujify.Localization;
 using Fujify.Services;
+using Fujify.Services.Camera;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
@@ -90,6 +92,10 @@ namespace Fujify.ViewModels
 
     public sealed class LibraryPhotoItem : ViewModelBase, IDisposable, IPhotoViewerItem
     {
+        private readonly CameraCaptureKind? _cameraKind;
+        private readonly int _pixelWidth;
+        private readonly int _pixelHeight;
+
         public string FilePath { get; }
         public string FileName { get; }
         public string ExtensionBadge { get; }
@@ -101,18 +107,31 @@ namespace Fujify.ViewModels
 
         // ---- IPhotoViewerItem ----
         public string DisplayName => FileName;
-        public string KindLabel => ExtensionBadge;
+        public CameraCaptureKind? CameraKind => _cameraKind;
+        public string KindLabel => _cameraKind switch
+        {
+            CameraCaptureKind.Dng => LocalizationManager.Tr("CameraGalleryKindDng"),
+            CameraCaptureKind.Video => LocalizationManager.Tr("CameraGalleryKindVideo"),
+            CameraCaptureKind.Jpeg => LocalizationManager.Tr("CameraGalleryKindJpeg"),
+            _ => ExtensionBadge
+        };
+        /// <summary>Grid badge: camera captures keep their JPEG/DNG/VIDEO label, catalog files their extension.</summary>
+        public string BadgeLabel => _cameraKind != null ? KindLabel : ExtensionBadge;
         public string MimeType => GetMimeType(FilePath);
         public string TimestampLabel => TimestampUtc?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) ?? string.Empty;
         public string FullPath => FilePath;
-        public bool HasPixelDimensions => false;
-        public string PixelDimensionsLabel => string.Empty;
-        public bool IsVideo => false;
+        public bool HasPixelDimensions => _pixelWidth > 0 && _pixelHeight > 0;
+        public string PixelDimensionsLabel => HasPixelDimensions ? $"{_pixelWidth} × {_pixelHeight}" : string.Empty;
+        public bool IsVideo => _cameraKind == CameraCaptureKind.Video
+            || string.Equals(Path.GetExtension(FilePath), ".mp4", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetExtension(FilePath), ".mov", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetExtension(FilePath), ".m4v", StringComparison.OrdinalIgnoreCase);
         public bool IsDng => string.Equals(Path.GetExtension(FilePath), ".dng", StringComparison.OrdinalIgnoreCase);
-        public bool IsPhoto => true;
+        public bool IsPhoto => !IsVideo;
 
         private static string GetMimeType(string filePath) => Path.GetExtension(filePath).ToLowerInvariant() switch
         {
+            ".jpg" or ".jpeg" => "image/jpeg",
             ".dng" => "image/x-adobe-dng",
             ".raf" => "image/x-fuji-raf",
             ".arw" => "image/x-sony-arw",
@@ -122,6 +141,9 @@ namespace Fujify.ViewModels
             ".orf" => "image/x-olympus-orf",
             ".rw2" => "image/x-panasonic-rw2",
             ".pef" => "image/x-pentax-pef",
+            ".mp4" => "video/mp4",
+            ".mov" => "video/quicktime",
+            ".m4v" => "video/x-m4v",
             _ => "image/tiff"
         };
 
@@ -147,7 +169,14 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _isSelected, value);
         }
 
-        public LibraryPhotoItem(string filePath, long fileSizeBytes, bool hasCatalogEdits, DateTime? timestampUtc = null)
+        public LibraryPhotoItem(
+            string filePath,
+            long fileSizeBytes,
+            bool hasCatalogEdits,
+            DateTime? timestampUtc = null,
+            int? pixelWidth = null,
+            int? pixelHeight = null,
+            CameraCaptureKind? cameraKind = null)
         {
             FilePath = filePath;
             FileName = Path.GetFileName(filePath);
@@ -160,6 +189,9 @@ namespace Fujify.ViewModels
                 : $"{Math.Max(1, fileSizeBytes / 1024)} KB";
             HasCatalogEdits = hasCatalogEdits;
             TimestampUtc = timestampUtc;
+            _cameraKind = cameraKind;
+            _pixelWidth = pixelWidth.GetValueOrDefault();
+            _pixelHeight = pixelHeight.GetValueOrDefault();
         }
 
         public void Dispose()
@@ -211,7 +243,8 @@ namespace Fujify.ViewModels
             Action<IReadOnlyList<string>> openInConvert,
             Action<IReadOnlyList<string>> openInEditor,
             Action? closeLibrary = null,
-            ThumbnailCache? thumbnailCache = null)
+            ThumbnailCache? thumbnailCache = null,
+            Action? exitScope = null)
         {
             _dialogService = dialogService;
             _thumbnailService = thumbnailService;
@@ -222,18 +255,22 @@ namespace Fujify.ViewModels
             _openInConvert = openInConvert;
             _openInEditor = openInEditor;
             _closeLibrary = closeLibrary;
+            _exitScope = exitScope;
             InitializeViewerPipeline(thumbnailCache);
 
             _includeSubfolders = _settingsService.Settings.LibraryIncludeSubfolders;
 
             AddFolderCommand = new AsyncRelayCommand(ExecuteAddFolderAsync);
             RemoveFolderCommand = new RelayCommand<LibraryFolderNode>(RemoveFolder, n => n != null && n.IsRoot && !n.IsAllCatalog);
-            RefreshLibraryCommand = new RelayCommand(RefreshCatalogFolders);
+            RefreshLibraryCommand = new RelayCommand(RefreshCurrentView);
             CloseLibraryCommand = new RelayCommand(() => _closeLibrary?.Invoke());
+            ExitScopeCommand = new RelayCommand(() => _exitScope?.Invoke(), () => IsScopedView && _exitScope != null);
             OpenViewerCommand = new RelayCommand<LibraryPhotoItem>(OpenViewer, item => item != null && FilteredPhotos.Contains(item));
             OpenSelectedViewerCommand = new RelayCommand(OpenSelectedViewer, () => SelectedPhoto != null);
             SelectAllPhotosCommand = new RelayCommand(SelectAllPhotos, () => FilteredPhotos.Count > 0);
             ClearSelectionCommand = new RelayCommand(ClearPhotoSelection, () => SelectedPhotosCount > 0);
+            ShareSelectedCommand = new RelayCommand(ShareSelected, () => HasSelection && CanShareSelection);
+            DeleteSelectedCommand = new AsyncRelayCommand(DeleteSelectedAsync, () => HasSelection);
             OpenSelectedInConvertCommand = new RelayCommand(() => OpenTargetsInConvert(null), () => FilteredPhotos.Count > 0);
             OpenSelectedInEditorCommand = new RelayCommand(() => OpenTargetsInEditor(null), () => FilteredPhotos.Count > 0);
             OpenItemInConvertCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInConvert(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
@@ -266,7 +303,7 @@ namespace Fujify.ViewModels
         /// </summary>
         public void EnsureLoaded()
         {
-            if (_isLoaded) return;
+            if (_isLoaded || IsScopedView) return;
             RebuildFolderTree(selectPath: null);
         }
 
@@ -274,10 +311,13 @@ namespace Fujify.ViewModels
         public ICommand RemoveFolderCommand { get; }
         public ICommand RefreshLibraryCommand { get; }
         public ICommand CloseLibraryCommand { get; }
+        public ICommand ExitScopeCommand { get; }
         public ICommand OpenViewerCommand { get; }
         public ICommand OpenSelectedViewerCommand { get; }
         public ICommand SelectAllPhotosCommand { get; }
         public ICommand ClearSelectionCommand { get; }
+        public ICommand ShareSelectedCommand { get; }
+        public ICommand DeleteSelectedCommand { get; }
         public ICommand OpenSelectedInConvertCommand { get; }
         public ICommand OpenSelectedInEditorCommand { get; }
         public ICommand OpenItemInConvertCommand { get; }
@@ -320,7 +360,9 @@ namespace Fujify.ViewModels
         public bool HasSelection => SelectedPhotosCount > 0;
         public int ActionTargetCount => HasSelection ? SelectedPhotosCount : FilteredPhotos.Count;
         public string PhotoCountLabel => FilteredPhotos.Count == 1 ? "1 photo" : $"{FilteredPhotos.Count} photos";
-        public string SelectionBadgeLabel => HasSelection ? $"{SelectedPhotosCount} selected" : string.Empty;
+        public string SelectionBadgeLabel => HasSelection
+            ? LocalizationManager.TrFormat("CameraGallerySelectionCount", SelectedPhotosCount)
+            : string.Empty;
         public string OpenInConvertLabel => ActionTargetCount > 0 ? $"Convert ({ActionTargetCount})" : "Convert";
         public string OpenInEditorLabel => ActionTargetCount > 0 ? $"Editor ({ActionTargetCount})" : "Editor";
 
@@ -423,6 +465,11 @@ namespace Fujify.ViewModels
 
         public bool AddFolderPath(string folderPath)
         {
+            if (IsScopedView)
+            {
+                CloseScope();
+            }
+
             if (!CheckDirectoryExists(folderPath)) return false;
 
             bool isPosixReal = false;
@@ -677,6 +724,11 @@ namespace Fujify.ViewModels
 
         private void LoadPhotosForSelectedFolder()
         {
+            if (IsScopedView)
+            {
+                return;
+            }
+
             var folder = SelectedFolder;
             if (folder == null)
             {
@@ -1031,8 +1083,12 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SelectionBadgeLabel));
             OnPropertyChanged(nameof(OpenInConvertLabel));
             OnPropertyChanged(nameof(OpenInEditorLabel));
+            OnPropertyChanged(nameof(CanShareSelection));
+            OnPropertyChanged(nameof(ShowCameraSelectionActions));
             (SelectAllPhotosCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ClearSelectionCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (ShareSelectedCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (DeleteSelectedCommand as IRelayCommand)?.NotifyCanExecuteChanged();
             (OpenViewerCommand as RelayCommand<LibraryPhotoItem>)?.NotifyCanExecuteChanged();
             (OpenSelectedViewerCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (OpenSelectedInConvertCommand as RelayCommand)?.NotifyCanExecuteChanged();

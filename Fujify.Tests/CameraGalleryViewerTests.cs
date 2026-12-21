@@ -19,24 +19,27 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using System.Windows.Input;
 using System.Xml;
 using System.Xml.Linq;
-using Avalonia.Input;
 using Avalonia.Media.Imaging;
-using CommunityToolkit.Mvvm.Input;
 using Fujify.Localization;
 using Fujify.Services;
 using Fujify.Services.Camera;
+using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 using Xunit;
 
 namespace Fujify.Tests;
 
+/// <summary>
+/// Stage 2 of the Library redirect: the camera gallery button opens the Library scoped to the
+/// camera capture folder (no catalog persistence), Back returns to the camera, and the scoped
+/// view covers camera media types, empty folders, permission denial and refresh after a capture.
+/// </summary>
 [Trait("Category", "Fast")]
 public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture>
 {
@@ -49,139 +52,343 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         public Bitmap? GetPlaceholderImage() => null;
     }
 
-    private static CameraGalleryItemViewModel CreateItem(
-        int index,
-        CameraCaptureKind kind = CameraCaptureKind.Dng,
-        int? pixelWidth = null,
-        int? pixelHeight = null,
-        long sizeBytes = 4096)
+    private sealed class TempFolder : IDisposable
     {
-        string extension = kind switch
+        public TempFolder()
         {
-            CameraCaptureKind.Dng => "dng",
-            CameraCaptureKind.Video => "mp4",
-            _ => "jpg"
+            FolderPath = Path.Combine(Path.GetTempPath(), "fujify_camera_redirect_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(FolderPath);
+        }
+
+        public string FolderPath { get; }
+
+        public string Write(string name, DateTime? timestampUtc = null, string content = "capture")
+        {
+            string filePath = Path.Combine(FolderPath, name);
+            File.WriteAllText(filePath, content);
+            if (timestampUtc != null)
+            {
+                File.SetLastWriteTimeUtc(filePath, timestampUtc.Value);
+            }
+
+            return filePath;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(FolderPath, recursive: true);
+            }
+            catch
+            {
+                // Best-effort temp cleanup: a locked file must not fail the test run.
+            }
+        }
+    }
+
+    private sealed class StagingResolverScope : IDisposable
+    {
+        private readonly Func<string>? _previous;
+
+        public StagingResolverScope(Func<string>? resolver)
+        {
+            _previous = DialogService.PlatformStagingDirectoryResolver;
+            DialogService.PlatformStagingDirectoryResolver = resolver;
+        }
+
+        public void Dispose() => DialogService.PlatformStagingDirectoryResolver = _previous;
+    }
+
+    private static MainViewModel CreateMainViewModel()
+    {
+        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+        vm.UpdateLayoutMode(390, 844);
+        vm.Library.UiDispatch = action => action();
+        return vm;
+    }
+
+    private static LibraryViewModel CreateLibrary(IThumbnailService? thumbnailService = null)
+    {
+        var library = new LibraryViewModel(
+            new NoopDialogService(),
+            thumbnailService ?? new NullThumbnailService(),
+            new InMemorySettingsService(),
+            new PhotoCatalogService(customCatalogPath: null, persistToDisk: false),
+            new[] { ".raf", ".dng" },
+            ownerResolver: () => null,
+            openInConvert: _ => { },
+            openInEditor: _ => { })
+        {
+            UiDispatch = action => action()
         };
-        string path = Path.Combine(Path.GetTempPath(), $"FUJI_20240101_1200{index:00}_000_preview.{extension}");
-
-        return new CameraGalleryItemViewModel(new CameraCaptureEntry(
-            path,
-            kind,
-            new DateTime(2024, 1, 1, 12, index, 0, DateTimeKind.Utc),
-            sizeBytes,
-            $"FUJI_20240101_1200{index:00}_000_preview",
-            pixelWidth,
-            pixelHeight));
+        return library;
     }
 
-    private static CameraGalleryViewModel CreateGallery(
-        int itemCount,
-        Action? closeRequested = null,
-        Func<string, string, Task<bool>>? confirmDeleteAsync = null,
-        Func<string, string, Task>? showMessageAsync = null,
-        Func<string, bool>? deleteFile = null)
+    private static async Task WaitUntilAsync(Func<bool> condition, string because)
     {
-        var gallery = new CameraGalleryViewModel(
-            thumbnailService: new NullThumbnailService(),
-            closeRequested: closeRequested,
-            confirmDeleteAsync: confirmDeleteAsync,
-            showMessageAsync: showMessageAsync,
-            deleteFile: deleteFile);
-        for (int i = 0; i < itemCount; i++)
+        for (int i = 0; i < 400; i++)
         {
-            gallery.Items.Add(CreateItem(i));
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(25);
         }
 
-        return gallery;
+        Assert.True(condition(), because);
     }
 
-    private static async Task ExecuteAsync(ICommand command, object? parameter = null)
+    private static async Task AddFolderAndWaitAsync(
+        LibraryViewModel library, string folder, int expectedCount)
     {
-        if (command is IAsyncRelayCommand asyncCommand)
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
-            await asyncCommand.ExecuteAsync(parameter);
-            return;
+            if (e.PropertyName == nameof(LibraryViewModel.IsScanning)
+                && !library.IsScanning
+                && library.FilteredPhotos.Count >= expectedCount)
+            {
+                completed.TrySetResult();
+            }
         }
 
-        command.Execute(parameter);
+        library.PropertyChanged += OnPropertyChanged;
+        try
+        {
+            Assert.True(library.AddFolderPath(folder));
+            if (!library.IsScanning && library.FilteredPhotos.Count >= expectedCount)
+            {
+                completed.TrySetResult();
+            }
+
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            library.PropertyChanged -= OnPropertyChanged;
+        }
     }
 
     [Fact]
-    public void ViewerPaging_ClampsAtBothEndsAndTracksPosition()
+    public async Task CameraGalleryButton_OpensTheLibraryScopedToTheCaptureFolder()
     {
-        var gallery = CreateGallery(3);
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000_old.jpg", new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("FUJI_20240102_100000_000_new.dng", new DateTime(2024, 1, 2, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("FUJI_VID_20240103_100000_new.mp4", new DateTime(2024, 1, 3, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("notes.txt");
+        using var resolver = new StagingResolverScope(() => folder.FolderPath);
 
-        gallery.SelectCommand.Execute(gallery.Items[0]);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Equal(0, gallery.SelectedIndex);
-        Assert.Equal("1 / 3", gallery.PositionLabel);
-        Assert.False(gallery.CanGoPrevious);
-        Assert.True(gallery.CanGoNext);
+        var vm = CreateMainViewModel();
+        vm.SelectCameraModeCommand.Execute(null);
+        Assert.True(vm.IsCameraActive);
 
-        // Clamp at the first item: previous does not wrap.
-        gallery.PreviousCommand.Execute(null);
-        Assert.Equal(0, gallery.SelectedIndex);
+        vm.OpenCameraGalleryCommand.Execute(null);
 
-        gallery.NextCommand.Execute(null);
-        Assert.Equal(1, gallery.SelectedIndex);
-        Assert.Equal("2 / 3", gallery.PositionLabel);
-        Assert.True(gallery.CanGoPrevious);
-        Assert.True(gallery.CanGoNext);
+        Assert.False(vm.IsCameraActive);
+        Assert.True(vm.IsLibraryOpen);
+        Assert.True(vm.Library.IsScopedView);
+        Assert.True(vm.Library.IsCameraFolderScope);
+        Assert.Equal(folder.FolderPath, vm.Library.ScopedFolderPath);
+        Assert.True(vm.IsCameraLibraryOpen);
 
-        gallery.NextCommand.Execute(null);
-        Assert.Equal(2, gallery.SelectedIndex);
-        Assert.Equal("3 / 3", gallery.PositionLabel);
-        Assert.True(gallery.CanGoPrevious);
-        Assert.False(gallery.CanGoNext);
+        await WaitUntilAsync(
+            () => !vm.Library.IsScanning && vm.Library.FilteredPhotos.Count == 3,
+            "the camera folder should list its JPEG, DNG and video captures");
 
-        // Clamp at the last item: next does not wrap.
-        gallery.NextCommand.Execute(null);
-        Assert.Equal(2, gallery.SelectedIndex);
+        Assert.Equal(
+            new[]
+            {
+                "FUJI_VID_20240103_100000_new.mp4",
+                "FUJI_20240102_100000_000_new.dng",
+                "FUJI_20240101_100000_000_old.jpg"
+            },
+            vm.Library.FilteredPhotos.Select(p => p.FileName).ToArray());
+        Assert.DoesNotContain(vm.Library.FilteredPhotos, p => p.FileName == "notes.txt");
     }
 
     [Fact]
-    public void ViewerPaging_ResetsZoomOnPageChange()
+    public async Task CameraGalleryButton_DoesNotPersistTheCaptureFolderInTheCatalog()
     {
-        var gallery = CreateGallery(2);
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000_shot.jpg");
+        using var resolver = new StagingResolverScope(() => folder.FolderPath);
 
-        gallery.SelectCommand.Execute(gallery.Items[0]);
-        gallery.ViewerZoom.SetMetrics(1000, 1000, 1000, 1000);
-        gallery.ViewerZoom.ApplyZoom(2.5, 500, 500);
-        Assert.Equal(2.5, gallery.ViewerZoom.Zoom, 3);
+        var vm = CreateMainViewModel();
+        vm.OpenCameraGalleryCommand.Execute(null);
+        await WaitUntilAsync(() => !vm.Library.IsScanning, "the scoped scan should finish");
 
-        gallery.NextCommand.Execute(null);
-        Assert.Equal(1, gallery.SelectedIndex);
-        Assert.Equal(gallery.ViewerZoom.FitZoom, gallery.ViewerZoom.Zoom, 3);
-        Assert.Equal(0, gallery.ViewerZoom.PanX, 3);
-        Assert.Equal(0, gallery.ViewerZoom.PanY, 3);
+        Assert.DoesNotContain(vm.Library.FolderRoots, node => node.FolderPath == folder.FolderPath);
+        var settings = Assert.IsAssignableFrom<InMemorySettingsService>(vm.SettingsService);
+        Assert.DoesNotContain(folder.FolderPath, settings.Settings.LibraryFolders ?? new List<string>());
     }
 
     [Fact]
-    public void HandleViewerKey_PagesOnlyWhileViewerIsOpen()
+    public async Task Back_ClosesTheScopedViewerThenReturnsToTheCamera()
     {
-        var gallery = CreateGallery(3);
+        using var folder = new TempFolder();
+        folder.Write("FUJI_20240101_100000_000_shot.jpg");
+        using var resolver = new StagingResolverScope(() => folder.FolderPath);
 
-        Assert.False(gallery.HandleViewerKey(Key.Right), "The grid must not consume paging keys.");
-        Assert.Equal(-1, gallery.SelectedIndex);
+        var vm = CreateMainViewModel();
+        vm.SelectCameraModeCommand.Execute(null);
+        vm.OpenCameraGalleryCommand.Execute(null);
+        await WaitUntilAsync(
+            () => vm.Library.FilteredPhotos.Count == 1,
+            "the scoped folder should list the capture");
 
-        gallery.SelectCommand.Execute(gallery.Items[0]);
+        vm.Library.OpenViewerCommand.Execute(vm.Library.FilteredPhotos[0]);
+        Assert.True(vm.Library.Viewer.IsOpen);
 
-        Assert.True(gallery.HandleViewerKey(Key.Right));
-        Assert.Equal(1, gallery.SelectedIndex);
-        Assert.True(gallery.HandleViewerKey(Key.PageDown));
-        Assert.Equal(2, gallery.SelectedIndex);
-        Assert.True(gallery.HandleViewerKey(Key.Left));
-        Assert.Equal(1, gallery.SelectedIndex);
-        Assert.True(gallery.HandleViewerKey(Key.PageUp));
-        Assert.Equal(0, gallery.SelectedIndex);
+        // First Back closes the viewer; the scoped Library stays.
+        Assert.True(vm.HandleBackAction());
+        Assert.False(vm.Library.Viewer.IsOpen);
+        Assert.True(vm.IsLibraryOpen);
+        Assert.True(vm.Library.IsScopedView);
+        Assert.False(vm.IsCameraActive);
 
-        Assert.False(gallery.HandleViewerKey(Key.Escape));
+        // Second Back returns to the camera, not to the Library root.
+        Assert.True(vm.HandleBackAction());
+        Assert.False(vm.IsLibraryOpen);
+        Assert.False(vm.Library.IsScopedView);
+        Assert.True(vm.IsCameraActive);
+        Assert.False(vm.IsCameraLibraryOpen);
+    }
+
+    [Fact]
+    public async Task ScopedLibrary_EmptyFolder_ShowsTheNoPhotosState()
+    {
+        using var folder = new TempFolder();
+        using var resolver = new StagingResolverScope(() => folder.FolderPath);
+
+        var vm = CreateMainViewModel();
+        vm.OpenCameraGalleryCommand.Execute(null);
+        await WaitUntilAsync(() => !vm.Library.IsScanning, "the empty scoped scan should finish");
+
+        Assert.Empty(vm.Library.FilteredPhotos);
+        Assert.False(vm.Library.IsScopeAccessDenied);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryEmpty"), vm.Library.StatusText);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryTitle"), vm.Library.ScopeTitle);
+    }
+
+    [Fact]
+    public void ScopedLibrary_UnresolvableFolder_ShowsThePermissionDeniedState()
+    {
+        using var resolver = new StagingResolverScope(() => null!);
+
+        var vm = CreateMainViewModel();
+        vm.OpenCameraGalleryCommand.Execute(null);
+
+        Assert.True(vm.Library.IsScopeAccessDenied);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryAccessDenied"), vm.Library.StatusText);
+        Assert.Empty(vm.Library.FilteredPhotos);
+    }
+
+    [Fact]
+    public void ScopedLibrary_ThrowingResolver_ShowsThePermissionDeniedState()
+    {
+        using var resolver = new StagingResolverScope(() => throw new UnauthorizedAccessException("denied"));
+
+        var vm = CreateMainViewModel();
+        vm.OpenCameraGalleryCommand.Execute(null);
+
+        Assert.True(vm.Library.IsScopeAccessDenied);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryAccessDenied"), vm.Library.StatusText);
+    }
+
+    [Fact]
+    public async Task RefreshAfterCapture_KeepsTheNewestShotPresentAndFirst()
+    {
+        using var folder = new TempFolder();
+        using var resolver = new StagingResolverScope(() => folder.FolderPath);
+
+        var vm = CreateMainViewModel();
+        vm.OpenCameraGalleryCommand.Execute(null);
+        await WaitUntilAsync(() => !vm.Library.IsScanning, "the initial scoped scan should finish");
+        Assert.Empty(vm.Library.FilteredPhotos);
+
+        folder.Write("FUJI_20240101_100000_000_first.jpg", new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc));
+        vm.Library.RefreshLibraryCommand.Execute(null);
+        await WaitUntilAsync(
+            () => vm.Library.FilteredPhotos.Count == 1,
+            "the refresh should pick up the first capture");
+        Assert.Equal("FUJI_20240101_100000_000_first.jpg", vm.Library.FilteredPhotos[0].FileName);
+
+        folder.Write("FUJI_20240102_100000_000_second.jpg", new DateTime(2024, 1, 2, 10, 0, 0, DateTimeKind.Utc));
+        vm.Library.RefreshLibraryCommand.Execute(null);
+        await WaitUntilAsync(
+            () => vm.Library.FilteredPhotos.Count == 2,
+            "the second refresh should pick up the newest capture");
+        Assert.Equal("FUJI_20240102_100000_000_second.jpg", vm.Library.FilteredPhotos[0].FileName);
+
+        // Reopening from the camera is a refresh too: the newest shot is there and first.
+        folder.Write("FUJI_20240103_100000_000_third.jpg", new DateTime(2024, 1, 3, 10, 0, 0, DateTimeKind.Utc));
+        vm.OpenCameraGalleryCommand.Execute(null);
+        await WaitUntilAsync(
+            () => vm.Library.FilteredPhotos.Count == 3,
+            "reopening from the camera should rescan the capture folder");
+        Assert.Equal("FUJI_20240103_100000_000_third.jpg", vm.Library.FilteredPhotos[0].FileName);
+    }
+
+    [Fact]
+    public async Task ScopedCameraView_ListsCameraMediaWithoutChangingTheCatalogFilter()
+    {
+        using var folder = new TempFolder();
+        folder.Write("IMG_0001.jpg", new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("IMG_0002.dng", new DateTime(2024, 1, 2, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("clip.mp4", new DateTime(2024, 1, 3, 10, 0, 0, DateTimeKind.Utc));
+        folder.Write("notes.txt");
+
+        var library = CreateLibrary();
+        await AddFolderAndWaitAsync(library, folder.FolderPath, expectedCount: 1);
+
+        // Normal catalog browsing keeps the RAW/DNG-only filter.
+        Assert.Equal(new[] { "IMG_0002.dng" }, library.FilteredPhotos.Select(p => p.FileName).ToArray());
+
+        library.OpenScoped(folder.FolderPath, LibraryScope.CameraFolder);
+        await WaitUntilAsync(
+            () => !library.IsScanning && library.FilteredPhotos.Count == 3,
+            "the camera scope should list JPEG, DNG and video captures");
+        Assert.Equal(
+            new[] { "clip.mp4", "IMG_0002.dng", "IMG_0001.jpg" },
+            library.FilteredPhotos.Select(p => p.FileName).ToArray());
+    }
+
+    [Fact]
+    public void CameraMediaItems_ExposeKindDimensionsAndMimeType()
+    {
+        var jpeg = new LibraryPhotoItem(
+            @"C:\captures\FUJI_0001.jpg", 2048, hasCatalogEdits: false,
+            DateTime.UtcNow, pixelWidth: 4000, pixelHeight: 3000, cameraKind: CameraCaptureKind.Jpeg);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryKindJpeg"), jpeg.KindLabel);
+        Assert.Equal("JPEG", jpeg.BadgeLabel);
+        Assert.True(jpeg.HasPixelDimensions);
+        Assert.Equal("4000 × 3000", jpeg.PixelDimensionsLabel);
+        Assert.Equal("image/jpeg", jpeg.MimeType);
+        Assert.False(jpeg.IsVideo);
+        Assert.True(jpeg.IsPhoto);
+
+        var video = new LibraryPhotoItem(
+            @"C:\captures\FUJI_0001.mp4", 2048, hasCatalogEdits: false,
+            cameraKind: CameraCaptureKind.Video);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryKindVideo"), video.KindLabel);
+        Assert.Equal("VIDEO", video.BadgeLabel);
+        Assert.Equal("video/mp4", video.MimeType);
+        Assert.True(video.IsVideo);
+        Assert.False(video.IsPhoto);
+        Assert.False(video.HasPixelDimensions);
+        Assert.Equal(string.Empty, video.PixelDimensionsLabel);
+
+        var catalogRaw = new LibraryPhotoItem(@"C:\catalog\IMG_0001.RAF", 1024, hasCatalogEdits: false);
+        Assert.Equal(catalogRaw.ExtensionBadge, catalogRaw.BadgeLabel);
+        Assert.Equal("image/x-fuji-raf", catalogRaw.MimeType);
     }
 
     [Theory]
     [InlineData("MainView.axaml")]
     [InlineData("PhotoEditorView.axaml")]
-    [InlineData("CameraGalleryView.axaml")]
     [InlineData("PreferencesWindow.axaml")]
     [InlineData("QuickProcessWindow.axaml")]
     [InlineData("PhotoCameraView.axaml")]
@@ -239,503 +446,5 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
             || content.Length > 0
             || texts.Count > 0;
         return hasVisual;
-    }
-
-    [Fact]
-    public void CloseDetail_ClosesViewerButKeepsGridSelectionCleared()
-    {
-        var gallery = CreateGallery(2);
-
-        gallery.SelectCommand.Execute(gallery.Items[1]);
-        Assert.True(gallery.IsDetailOpen);
-
-        gallery.CloseDetailCommand.Execute(null);
-        Assert.False(gallery.IsDetailOpen);
-        Assert.Null(gallery.SelectedItem);
-        Assert.Equal(-1, gallery.SelectedIndex);
-        Assert.Equal(string.Empty, gallery.PositionLabel);
-    }
-
-    [Fact]
-    public void CloseCommand_InvokesTheReturnToCameraCallback()
-    {
-        int closeCount = 0;
-        var gallery = CreateGallery(1, () => closeCount++);
-
-        gallery.SelectCommand.Execute(gallery.Items[0]);
-        gallery.CloseCommand.Execute(null);
-
-        Assert.Equal(1, closeCount);
-        Assert.False(gallery.IsDetailOpen);
-    }
-
-    [Fact]
-    public void Zoom_ClampsToFitAndTheSharedUserZoomCap_AndPansWithinTheZoomedImage()
-    {
-        var zoom = new PhotoViewerZoomState();
-        zoom.SetMetrics(1000, 1000, 1000, 1000);
-        Assert.Equal(1.0, zoom.FitZoom, 3);
-
-        // Fit is the floor: zooming out below it is ignored.
-        Assert.False(zoom.ApplyZoom(0.2, 500, 500));
-        Assert.Equal(1.0, zoom.Zoom, 3);
-
-        // The shared viewport math caps user zoom at 6x (100% = one image pixel per DIP).
-        zoom.ApplyZoom(9.0, 500, 500);
-        Assert.Equal(6.0, zoom.Zoom, 3);
-
-        // Full-bleed square at 2.5x: max pan is (2500 - 1000) / 2 = 750 per axis.
-        zoom.Reset();
-        zoom.ApplyZoom(2.5, 500, 500);
-        zoom.PanBy(10000, -10000);
-        Assert.Equal(750, zoom.PanX, 3);
-        Assert.Equal(-750, zoom.PanY, 3);
-
-        // Letterboxed content (500x500 inside 1000x1000 fits at 2x): 4x zoom is 2x the fit,
-        // 2000 px of content in a 1000 px viewport, so the pan clamps at 500.
-        zoom.Reset();
-        zoom.SetMetrics(1000, 1000, 500, 500);
-        Assert.Equal(2.0, zoom.FitZoom, 3);
-        zoom.ApplyZoom(4.0, 500, 500);
-        zoom.PanBy(500, 500);
-        Assert.Equal(500, zoom.PanX, 3);
-        Assert.Equal(500, zoom.PanY, 3);
-    }
-
-    [Fact]
-    public void DoubleTap_TogglesBetweenFitAndOneHundredPercent_AndCentresOnTapPoint()
-    {
-        var zoom = new PhotoViewerZoomState();
-        // A 4000x1000 image in a 1000x1000 viewport fits at 0.25x (1000x250 DIPs).
-        zoom.SetMetrics(1000, 1000, 4000, 1000);
-        Assert.Equal(0.25, zoom.FitZoom, 3);
-
-        Assert.True(zoom.ToggleDoubleTap(750, 500));
-        Assert.Equal(1.0, zoom.Zoom, 3);
-        // The focal math keeps the tap point stable; the centred-space pan is the stage pan
-        // shifted back by half the overflow, clamped to the zoomed image.
-        Assert.Equal(-750, zoom.PanX, 3);
-
-        Assert.True(zoom.ToggleDoubleTap(750, 500));
-        Assert.Equal(zoom.FitZoom, zoom.Zoom, 3);
-        Assert.Equal(0, zoom.PanX, 3);
-        Assert.Equal(0, zoom.PanY, 3);
-    }
-
-    [Fact]
-    public void GalleryCloseAndBackReturnToTheCamera()
-    {
-        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
-        vm.UpdateLayoutMode(390, 844);
-        vm.SelectBatchModeCommand.Execute(null); // baseline: convert screen, no camera/editor
-
-        // Closing the gallery returns to the live camera, never the editor.
-        vm.OpenCameraGalleryCommand.Execute(null);
-        Assert.True(vm.IsCameraGalleryOpen);
-        Assert.False(vm.IsCameraActive);
-
-        vm.CameraGallery.CloseCommand.Execute(null);
-        Assert.False(vm.IsCameraGalleryOpen);
-        Assert.True(vm.IsCameraActive);
-        Assert.False(vm.IsPhotoEditorActive);
-
-        // Back from the viewer returns to the grid; a second back returns to the camera.
-        vm.OpenCameraGalleryCommand.Execute(null);
-        vm.CameraGallery.Items.Add(CreateItem(0));
-        vm.CameraGallery.SelectCommand.Execute(vm.CameraGallery.Items[0]);
-        Assert.True(vm.CameraGallery.IsDetailOpen);
-
-        Assert.True(vm.HandleBackAction());
-        Assert.False(vm.CameraGallery.IsDetailOpen);
-        Assert.True(vm.IsCameraGalleryOpen);
-        Assert.False(vm.IsCameraActive);
-
-        Assert.True(vm.HandleBackAction());
-        Assert.False(vm.IsCameraGalleryOpen);
-        Assert.True(vm.IsCameraActive);
-        Assert.False(vm.IsPhotoEditorActive);
-    }
-
-    [Fact]
-    public void GalleryPresentation_IsVisibleOnTabletLayout()
-    {
-        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
-        vm.UpdateLayoutMode(1024, 768);
-        Assert.False(vm.IsPhoneLayout);
-
-        vm.OpenCameraGalleryCommand.Execute(null);
-
-        Assert.True(vm.IsCameraGalleryOpen);
-        Assert.True(vm.ShowCameraGallery,
-            "Tablets reuse the full-screen gallery presentation instead of hiding it behind a phone-only check.");
-    }
-
-    [Fact]
-    public void GalleryPresentation_IsVisibleOnPhoneLayout()
-    {
-        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
-        vm.UpdateLayoutMode(390, 844);
-        Assert.True(vm.IsPhoneLayout);
-
-        vm.OpenCameraGalleryCommand.Execute(null);
-
-        Assert.True(vm.ShowCameraGallery);
-    }
-
-    [Fact]
-    public void ViewerPaging_EmitsSlideDirectionOnlyForPageChanges()
-    {
-        var gallery = CreateGallery(3);
-
-        Assert.Equal(PhotoViewerTransitionDirection.None, gallery.ViewerTransitionDirection);
-        Assert.Equal(0, gallery.ViewerTransitionVersion);
-
-        // First open is not a page change: no slide signal.
-        gallery.SelectCommand.Execute(gallery.Items[0]);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Equal(PhotoViewerTransitionDirection.None, gallery.ViewerTransitionDirection);
-        Assert.Equal(0, gallery.ViewerTransitionVersion);
-
-        gallery.NextCommand.Execute(null);
-        Assert.Equal(1, gallery.SelectedIndex);
-        Assert.Equal(PhotoViewerTransitionDirection.Next, gallery.ViewerTransitionDirection);
-        Assert.Equal(1, gallery.ViewerTransitionVersion);
-
-        gallery.PreviousCommand.Execute(null);
-        Assert.Equal(0, gallery.SelectedIndex);
-        Assert.Equal(PhotoViewerTransitionDirection.Previous, gallery.ViewerTransitionDirection);
-        Assert.Equal(2, gallery.ViewerTransitionVersion);
-
-        // At the edges the command is gated, so neither selection nor the slide signal moves.
-        gallery.PreviousCommand.Execute(null);
-        Assert.Equal(PhotoViewerTransitionDirection.Previous, gallery.ViewerTransitionDirection);
-        Assert.Equal(2, gallery.ViewerTransitionVersion);
-
-        gallery.CloseDetailCommand.Execute(null);
-        gallery.SelectCommand.Execute(gallery.Items[1]);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Equal(PhotoViewerTransitionDirection.None, gallery.ViewerTransitionDirection);
-        Assert.Equal(2, gallery.ViewerTransitionVersion);
-    }
-
-    [Fact]
-    public void SelectionMode_EnterToggleSelectAllClearAndExit()
-    {
-        var gallery = CreateGallery(3);
-        var items = gallery.Items;
-
-        gallery.EnterSelectionModeCommand.Execute(items[1]);
-        Assert.True(gallery.IsSelectionMode);
-        Assert.Equal(1, gallery.SelectionCount);
-        var first = Assert.Single(gallery.SelectedItems);
-        Assert.Same(items[1], first);
-        Assert.True(items[1].IsSelected);
-        Assert.Contains("1", gallery.SelectionCountLabel);
-        Assert.False(gallery.IsDetailOpen);
-
-        // In selection mode a tap toggles the tile instead of opening the viewer.
-        gallery.SelectCommand.Execute(items[0]);
-        Assert.False(gallery.IsDetailOpen);
-        Assert.Null(gallery.SelectedItem);
-        Assert.Equal(2, gallery.SelectionCount);
-        Assert.True(items[0].IsSelected);
-
-        gallery.SelectCommand.Execute(items[0]);
-        Assert.Equal(1, gallery.SelectionCount);
-        Assert.False(items[0].IsSelected);
-        Assert.True(gallery.IsSelectionMode);
-
-        gallery.SelectAllCommand.Execute(null);
-        Assert.Equal(3, gallery.SelectionCount);
-        Assert.All(gallery.Items, item => Assert.True(item.IsSelected));
-        Assert.False(gallery.CanSelectAll);
-
-        gallery.ExitSelectionModeCommand.Execute(null);
-        Assert.False(gallery.IsSelectionMode);
-        Assert.Empty(gallery.SelectedItems);
-        Assert.All(gallery.Items, item => Assert.False(item.IsSelected));
-
-        // Toggling the last selected tile off also leaves selection mode.
-        gallery.EnterSelectionModeCommand.Execute(items[2]);
-        Assert.Equal(1, gallery.SelectionCount);
-        gallery.ToggleSelectionCommand.Execute(items[2]);
-        Assert.False(gallery.IsSelectionMode);
-        Assert.Empty(gallery.SelectedItems);
-        Assert.False(items[2].IsSelected);
-
-        // Clear and Exit both reset the selection state.
-        gallery.EnterSelectionModeCommand.Execute(items[0]);
-        gallery.SelectAllCommand.Execute(null);
-        gallery.ClearSelectionCommand.Execute(null);
-        Assert.False(gallery.IsSelectionMode);
-        Assert.Empty(gallery.SelectedItems);
-        Assert.All(gallery.Items, item => Assert.False(item.IsSelected));
-
-        // A normal tap outside selection mode still opens the viewer.
-        gallery.SelectCommand.Execute(items[1]);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Same(items[1], gallery.SelectedItem);
-    }
-
-    [Fact]
-    public async Task DeleteSelected_RemovesCurrentItemAndMovesViewerToNeighbourOrClosesAtEmpty()
-    {
-        int confirmCount = 0;
-        var deletedPaths = new List<string>();
-        var gallery = CreateGallery(
-            3,
-            confirmDeleteAsync: (_, _) =>
-            {
-                confirmCount++;
-                return Task.FromResult(true);
-            },
-            deleteFile: path =>
-            {
-                deletedPaths.Add(path);
-                return true;
-            });
-
-        var firstDeleted = gallery.Items[1];
-        gallery.SelectCommand.Execute(firstDeleted);
-        var expectedNext = gallery.Items[2];
-
-        await ExecuteAsync(gallery.DeleteSelectedCommand);
-
-        Assert.Equal(1, confirmCount);
-        Assert.Equal(new[] { firstDeleted.FilePath }, deletedPaths);
-        Assert.Equal(2, gallery.Items.Count);
-        Assert.DoesNotContain(firstDeleted, gallery.Items);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Same(expectedNext, gallery.SelectedItem);
-        Assert.Equal(1, gallery.SelectedIndex);
-        Assert.Equal("2 / 2", gallery.PositionLabel);
-        Assert.True(gallery.CanGoPrevious);
-        Assert.False(gallery.CanGoNext);
-
-        // Deleting the current tail item falls back to the previous item.
-        await ExecuteAsync(gallery.DeleteSelectedCommand);
-
-        Assert.Single(gallery.Items);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Same(gallery.Items[0], gallery.SelectedItem);
-        Assert.Equal(0, gallery.SelectedIndex);
-        Assert.Equal("1 / 1", gallery.PositionLabel);
-
-        // Deleting the last capture closes the viewer and leaves an empty grid.
-        await ExecuteAsync(gallery.DeleteSelectedCommand);
-
-        Assert.Empty(gallery.Items);
-        Assert.False(gallery.IsDetailOpen);
-        Assert.Null(gallery.SelectedItem);
-        Assert.Equal(-1, gallery.SelectedIndex);
-        Assert.True(gallery.IsEmpty);
-        Assert.False(gallery.HasItems);
-        Assert.Equal(string.Empty, gallery.PositionLabel);
-        Assert.Equal(3, confirmCount);
-    }
-
-    [Fact]
-    public async Task DeleteSelected_CancelledOrFailed_KeepsItemAndReportsFailure()
-    {
-        bool confirmed = false;
-        int deleteCalls = 0;
-        var messages = new List<(string Title, string Message)>();
-        var gallery = CreateGallery(
-            1,
-            confirmDeleteAsync: (_, _) => Task.FromResult(confirmed),
-            showMessageAsync: (title, message) =>
-            {
-                messages.Add((title, message));
-                return Task.CompletedTask;
-            },
-            deleteFile: _ =>
-            {
-                deleteCalls++;
-                return false;
-            });
-
-        var item = gallery.Items[0];
-        gallery.SelectCommand.Execute(item);
-
-        await ExecuteAsync(gallery.DeleteSelectedCommand);
-        Assert.Empty(messages);
-        Assert.Equal(0, deleteCalls);
-        Assert.Single(gallery.Items);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Same(item, gallery.SelectedItem);
-
-        confirmed = true;
-        await ExecuteAsync(gallery.DeleteSelectedCommand);
-
-        Assert.Equal(1, deleteCalls);
-        Assert.Single(gallery.Items);
-        Assert.True(gallery.IsDetailOpen);
-        Assert.Same(item, gallery.SelectedItem);
-        var failure = Assert.Single(messages);
-        Assert.False(string.IsNullOrWhiteSpace(failure.Title));
-        Assert.Contains(item.FileName, failure.Message);
-    }
-
-    [Fact]
-    public async Task SelectionDelete_ConfirmsOnceDeletesEachReportsFailuresAndClearsSelection()
-    {
-        int confirmCount = 0;
-        int deleteCalls = 0;
-        var messages = new List<string>();
-        string failingPath = string.Empty;
-        var gallery = CreateGallery(
-            3,
-            confirmDeleteAsync: (_, _) =>
-            {
-                confirmCount++;
-                return Task.FromResult(true);
-            },
-            showMessageAsync: (_, message) =>
-            {
-                messages.Add(message);
-                return Task.CompletedTask;
-            },
-            deleteFile: path =>
-            {
-                deleteCalls++;
-                return path != failingPath;
-            });
-
-        failingPath = gallery.Items[1].FilePath;
-        var remaining = gallery.Items[1];
-        gallery.EnterSelectionModeCommand.Execute(gallery.Items[0]);
-        gallery.SelectAllCommand.Execute(null);
-
-        await ExecuteAsync(gallery.SelectionDeleteCommand);
-
-        Assert.Equal(1, confirmCount);
-        Assert.Equal(3, deleteCalls);
-        Assert.Single(gallery.Items);
-        Assert.Same(remaining, gallery.Items[0]);
-        Assert.False(gallery.IsSelectionMode);
-        Assert.Empty(gallery.SelectedItems);
-        Assert.False(remaining.IsSelected);
-        Assert.False(gallery.IsEmpty);
-        var failure = Assert.Single(messages);
-        Assert.Contains(remaining.FileName, failure);
-    }
-
-    [Fact]
-    public void SelectionShare_BuildsGalleryOrderedFileListAndRequiresMultiFileHook()
-    {
-        var previousSingle = MobileCameraServiceRegistry.PlatformShareFileCallback;
-        var previousFiles = MobileCameraServiceRegistry.PlatformShareFilesCallback;
-        try
-        {
-            MobileCameraServiceRegistry.PlatformShareFileCallback = null;
-            MobileCameraServiceRegistry.PlatformShareFilesCallback = null;
-
-            var gallery = CreateGallery(3);
-            gallery.EnterSelectionModeCommand.Execute(gallery.Items[2]);
-            gallery.SelectCommand.Execute(gallery.Items[0]);
-            Assert.Equal(2, gallery.SelectionCount);
-
-            Assert.False(gallery.CanShare);
-            Assert.False(gallery.CanShareSelection);
-            Assert.False(gallery.SelectionShareCommand.CanExecute(null));
-            gallery.SelectionShareCommand.Execute(null); // no hook: safely ignored
-
-            IReadOnlyList<CameraShareFile>? shared = null;
-            MobileCameraServiceRegistry.PlatformShareFilesCallback = files => shared = files;
-            Assert.True(gallery.CanShare);
-            Assert.True(gallery.CanShareSelection);
-            Assert.True(gallery.SelectionShareCommand.CanExecute(null));
-
-            gallery.SelectionShareCommand.Execute(null);
-
-            Assert.NotNull(shared);
-            // Selection order was 2 then 0, but the shared list follows gallery order.
-            Assert.Equal(
-                new[] { gallery.Items[0].FilePath, gallery.Items[2].FilePath },
-                shared!.Select(file => file.FilePath).ToArray());
-            Assert.Equal(
-                new[] { gallery.Items[0].FileName, gallery.Items[2].FileName },
-                shared.Select(file => file.DisplayName).ToArray());
-            Assert.Equal(
-                new[] { gallery.Items[0].MimeType, gallery.Items[2].MimeType },
-                shared.Select(file => file.MimeType).ToArray());
-
-            // The shared viewer shares its current item; it falls back to the multi-file hook
-            // when no single-file hook is registered.
-            gallery.ExitSelectionModeCommand.Execute(null);
-            gallery.SelectCommand.Execute(gallery.Items[1]);
-            shared = null;
-            gallery.ShareCommand.Execute(null);
-            Assert.NotNull(shared);
-            var singleFallback = Assert.Single(shared!);
-            Assert.Equal(gallery.Items[1].FilePath, singleFallback.FilePath);
-
-            // With both hooks registered the single-file hook wins for the viewer action.
-            CameraShareFile? single = null;
-            MobileCameraServiceRegistry.PlatformShareFileCallback = file => single = file;
-            shared = null;
-            gallery.ShareCommand.Execute(null);
-            Assert.NotNull(single);
-            Assert.Equal(gallery.Items[1].FilePath, single!.FilePath);
-            Assert.Null(shared);
-        }
-        finally
-        {
-            MobileCameraServiceRegistry.PlatformShareFileCallback = previousSingle;
-            MobileCameraServiceRegistry.PlatformShareFilesCallback = previousFiles;
-        }
-    }
-
-    [Fact]
-    public void InfoSheet_TogglesForSelectedItemAndExposesCaptureFields()
-    {
-        var path = Path.Combine(Path.GetTempPath(), "FUJI_20240101_123456_000_info.dng");
-        var entry = new CameraCaptureEntry(
-            path,
-            CameraCaptureKind.Dng,
-            new DateTime(2024, 1, 1, 12, 34, 56, DateTimeKind.Utc),
-            5 * 1024 * 1024,
-            "FUJI_20240101_123456_000_info",
-            6000,
-            4000);
-        var item = new CameraGalleryItemViewModel(entry);
-        var other = CreateItem(3, CameraCaptureKind.Jpeg);
-        var gallery = new CameraGalleryViewModel(thumbnailService: new NullThumbnailService());
-        gallery.Items.Add(item);
-        gallery.Items.Add(other);
-        gallery.SelectCommand.Execute(item);
-
-        Assert.False(gallery.IsInfoOpen);
-        gallery.OpenInfoCommand.Execute(null);
-        Assert.True(gallery.IsInfoOpen);
-        Assert.Equal("FUJI_20240101_123456_000_info.dng", item.FileName);
-        Assert.Equal(LocalizationManager.Tr("CameraGalleryKindDng"), item.KindLabel);
-        Assert.Equal("5.0 MB", item.SizeLabel);
-        Assert.Equal(
-            entry.TimestampUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture),
-            item.TimestampLabel);
-        Assert.Equal("6000 × 4000", item.PixelDimensionsLabel);
-        Assert.True(item.HasPixelDimensions);
-        Assert.Equal(path, item.FullPath);
-
-        gallery.CloseInfoCommand.Execute(null);
-        Assert.False(gallery.IsInfoOpen);
-
-        // Moving to another capture dismisses the sheet for the previous one.
-        gallery.OpenInfoCommand.Execute(null);
-        Assert.True(gallery.IsInfoOpen);
-        gallery.NextCommand.Execute(null);
-        Assert.Same(other, gallery.SelectedItem);
-        Assert.False(gallery.IsInfoOpen);
-
-        gallery.PreviousCommand.Execute(null);
-        gallery.OpenInfoCommand.Execute(null);
-        Assert.True(gallery.IsInfoOpen);
-        gallery.CloseDetailCommand.Execute(null);
-        Assert.False(gallery.IsInfoOpen);
-
-        Assert.False(other.HasPixelDimensions);
-        Assert.Equal(string.Empty, other.PixelDimensionsLabel);
-        Assert.Equal(LocalizationManager.Tr("CameraGalleryKindJpeg"), other.KindLabel);
     }
 }

@@ -64,26 +64,6 @@ public class OwnerUxVirtualizationTests
     }
 
     [Fact]
-    public void CameraGalleryGrid_IsVirtualizingItemsRepeater()
-    {
-        XDocument doc = LoadTestContent("CameraGalleryView.axaml");
-
-        XElement repeater = Assert.Single(doc.Descendants(Ns + "ItemsRepeater"));
-        Assert.Equal("GalleryItemsControl", (string?)repeater.Attribute(XNs + "Name"));
-        Assert.Equal("{Binding Items}", (string?)repeater.Attribute("ItemsSource"));
-        Assert.Empty(doc.Descendants(Ns + "WrapPanel"));
-
-        XElement layout = Assert.Single(
-            Assert.Single(repeater.Elements(Ns + "ItemsRepeater.Layout")).Elements(Ns + "UniformGridLayout"));
-        Assert.True((double?)layout.Attribute("MinItemWidth") > 0);
-
-        // The camera gallery hosts the shared viewer control instead of its own viewer markup.
-        XElement viewer = Assert.Single(doc.Descendants(), e => e.Name.LocalName == "PhotoViewerView");
-        Assert.Equal("GalleryPhotoViewer", (string?)viewer.Attribute(XNs + "Name"));
-        Assert.Equal("{Binding Viewer}", (string?)viewer.Attribute("DataContext"));
-    }
-
-    [Fact]
     public void EditorSurveyAndFilmstrip_AreVirtualizingItemsRepeaters()
     {
         XDocument doc = LoadTestContent("PhotoEditorView.axaml");

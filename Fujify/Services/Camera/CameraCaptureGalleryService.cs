@@ -71,15 +71,32 @@ namespace Fujify.Services.Camera
                 return _directory;
             }
 
+            return TryResolveCaptureDirectory() ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
+        }
+
+        /// <summary>
+        /// Resolves the platform capture directory through the single staging seam.
+        /// Returns <c>null</c> when the platform has a resolver but cannot provide a usable
+        /// directory (permission denied); an unconfigured desktop falls back to the temp folder.
+        /// </summary>
+        public static string? TryResolveCaptureDirectory()
+        {
             try
             {
-                return DialogService.PlatformStagingDirectoryResolver?.Invoke()
-                    ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
+                string? directory = DialogService.PlatformStagingDirectoryResolver?.Invoke();
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    return directory;
+                }
+
+                return DialogService.PlatformStagingDirectoryResolver == null
+                    ? Path.Combine(Path.GetTempPath(), "Fujifier_Staging")
+                    : null;
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[CameraGallery] Failed to resolve staging directory: {ex.Message}");
-                return Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
+                return null;
             }
         }
 

@@ -46,11 +46,20 @@
             <!-- 1. Header -->
             <Border Grid.Row="0" Padding="12,10" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1" Background="#101118">
                 <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4" VerticalAlignment="Center">
-                    <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
-                        <TextBlock Text="LIBRARY CATALOG" FontSize="10" FontWeight="Bold" LetterSpacing="0.8" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                        <TextBlock Text="{Binding PhotoCountLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Classes="secondary" Command="{Binding ExitScopeCommand}"
+                                IsVisible="{Binding IsScopedView}"
+                                Width="26" Height="26" Padding="0" CornerRadius="13" FontSize="11"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                AutomationProperties.Name="{loc:Loc Close}"
+                                ToolTip.Tip="{loc:Loc Close}" Content="←"/>
+                        <StackPanel Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ScopeTitle}" FontSize="10" FontWeight="Bold" LetterSpacing="0.8" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                            <TextBlock Text="{Binding PhotoCountLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                        </StackPanel>
                     </StackPanel>
                     <Button Grid.Column="1" Classes="primary" Command="{Binding AddFolderCommand}"
+                            IsVisible="{Binding CanManageCatalogFolders}"
                             Height="26" Padding="9,0" CornerRadius="13" FontSize="10" FontWeight="SemiBold"
                             ToolTip.Tip="Add a folder into catalog">
                         <TextBlock Text="+ Folder" VerticalAlignment="Center"/>
@@ -58,7 +67,7 @@
                     <Button Grid.Column="2" Classes="secondary" Command="{Binding RefreshLibraryCommand}"
                             Width="26" Height="26" Padding="0" CornerRadius="13" FontSize="11"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            ToolTip.Tip="Refresh catalog folders" Content="↻"/>
+                            ToolTip.Tip="{Binding RefreshToolTip}" Content="↻"/>
                     <Button Grid.Column="3" Classes="secondary" Command="{Binding CloseLibraryCommand}"
                             Width="26" Height="26" Padding="0" CornerRadius="13" FontSize="10"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -67,7 +76,8 @@
             </Border>
 
             <!-- 2. Folders Tree (Lightroom Catalog Folders) -->
-            <Border Grid.Row="1" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
+            <Border Grid.Row="1" IsVisible="{Binding !IsScopedView}"
+                    BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
                     Background="#0E0F16" Padding="8,6" MaxHeight="195">
                 <Panel>
                     <StackPanel IsVisible="{Binding !HasCatalogFolders}" Spacing="8" Margin="6,10" HorizontalAlignment="Center">
@@ -145,6 +155,7 @@
                              Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                     <Grid ColumnDefinitions="*,Auto">
                         <CheckBox Grid.Column="0" IsChecked="{Binding IncludeSubfolders, Mode=TwoWay}"
+                                  IsVisible="{Binding !IsScopedView}"
                                   Content="Include subfolders" FontSize="10"
                                   Foreground="{DynamicResource AppTextSecondaryBrush}" MinHeight="22"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasSelection}" VerticalAlignment="Center">
@@ -207,7 +218,7 @@
                                             </Border>
                                             <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3"
                                                     Background="#AA000000" CornerRadius="4" Padding="4,1">
-                                                <TextBlock Text="{Binding ExtensionBadge}" FontSize="8" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                                                <TextBlock Text="{Binding BadgeLabel}" FontSize="8" FontWeight="Bold" Foreground="#FFFFFFFF"/>
                                             </Border>
                                             <Border IsVisible="{Binding HasCatalogEdits}"
                                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3"
@@ -267,11 +278,12 @@
                               Width="28" Height="28" Foreground="{DynamicResource AppAccentBrush}"
                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
-                <TextBlock Text="Library Catalog" FontSize="18" FontWeight="Bold"
+                <TextBlock Text="{Binding ScopeTitle}" FontSize="18" FontWeight="Bold"
                            Foreground="{DynamicResource AppTextPrimaryBrush}" HorizontalAlignment="Center"/>
                 <TextBlock Text="{Binding StatusText}" FontSize="12.5" LineHeight="18"
                            Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
                 <Button Classes="obsidian-primary" Command="{Binding AddFolderCommand}"
+                        IsVisible="{Binding CanManageCatalogFolders}"
                         HorizontalAlignment="Center" Padding="20,0" Content="+ Add Folder to Catalog"/>
             </StackPanel>
 
@@ -323,7 +335,7 @@
                                     <!-- Format Badge (Bottom-Left) -->
                                     <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="6"
                                             Background="#B80A0A0E" CornerRadius="6" Padding="6,2">
-                                        <TextBlock Text="{Binding ExtensionBadge}" FontSize="9" FontWeight="Bold" Foreground="#FFF4F4F8"/>
+                                        <TextBlock Text="{Binding BadgeLabel}" FontSize="9" FontWeight="Bold" Foreground="#FFF4F4F8"/>
                                     </Border>
 
                                     <!-- Edited Dot (Top-Left) -->
@@ -367,33 +379,56 @@
                     <controls:GlassBlurBackdrop CornerRadius="30" BlurRadius="22" Saturation="1.45"
                                                 TintBrush="{DynamicResource AppGlassSheetBgBrush}"
                                                 TopRimBrush="{DynamicResource AppBorderGlassTopBrush}"/>
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6" VerticalAlignment="Center" Margin="10,7">
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="6,0,0,0">
-                        <TextBlock Text="{Binding SelectionBadgeLabel}" IsVisible="{Binding HasSelection}"
-                                   FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding PhotoCountLabel}" IsVisible="{Binding !HasSelection}"
-                                   FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <Button Grid.Column="1" Classes="obsidian-secondary"
-                            Command="{Binding OpenSelectedInConvertCommand}"
-                            Height="34" Padding="14,0" FontSize="11.5"
-                            Content="{Binding OpenInConvertLabel}"/>
-                    <Button Grid.Column="2" Classes="obsidian-secondary"
-                            Command="{Binding OpenSelectedViewerCommand}"
-                            Height="34" Width="34" Padding="0"
-                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            ToolTip.Tip="{loc:Loc PhotoViewerTitle}"
-                            AutomationProperties.Name="{loc:Loc PhotoViewerTitle}">
-                        <PathIcon Width="15" Height="15"
-                                  Data="M 12 5 C 6.5 5 2.7 9.4 1.5 12 C 2.7 14.6 6.5 19 12 19 C 17.5 19 21.3 14.6 22.5 12 C 21.3 9.4 17.5 5 12 5 Z M 12 16.5 A 4.5 4.5 0 1 1 12 7.5 A 4.5 4.5 0 1 1 12 16.5 Z M 12 9.5 A 2.5 2.5 0 1 0 12 14.5 A 2.5 2.5 0 1 0 12 9.5 Z"/>
-                    </Button>
-                    <Button Grid.Column="3" Classes="obsidian-primary"
-                            Command="{Binding OpenSelectedInEditorCommand}"
-                            Height="34" Padding="15,0" FontSize="11.5"
-                            Content="{Binding OpenInEditorLabel}"/>
-                </Grid>
+                <StackPanel Margin="10,7" Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="6,0,0,0">
+                            <TextBlock Text="{Binding SelectionBadgeLabel}" IsVisible="{Binding HasSelection}"
+                                       FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding PhotoCountLabel}" IsVisible="{Binding !HasSelection}"
+                                       FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="obsidian-secondary"
+                                Command="{Binding OpenSelectedInConvertCommand}"
+                                Height="34" Padding="14,0" FontSize="11.5"
+                                Content="{Binding OpenInConvertLabel}"/>
+                        <Button Grid.Column="2" Classes="obsidian-secondary"
+                                Command="{Binding OpenSelectedViewerCommand}"
+                                Height="34" Width="34" Padding="0"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                ToolTip.Tip="{loc:Loc PhotoViewerTitle}"
+                                AutomationProperties.Name="{loc:Loc PhotoViewerTitle}">
+                            <PathIcon Width="15" Height="15"
+                                      Data="M 12 5 C 6.5 5 2.7 9.4 1.5 12 C 2.7 14.6 6.5 19 12 19 C 17.5 19 21.3 14.6 22.5 12 C 21.3 9.4 17.5 5 12 5 Z M 12 16.5 A 4.5 4.5 0 1 1 12 7.5 A 4.5 4.5 0 1 1 12 16.5 Z M 12 9.5 A 2.5 2.5 0 1 0 12 14.5 A 2.5 2.5 0 1 0 12 9.5 Z"/>
+                        </Button>
+                        <Button Grid.Column="3" Classes="obsidian-primary"
+                                Command="{Binding OpenSelectedInEditorCommand}"
+                                Height="34" Padding="15,0" FontSize="11.5"
+                                Content="{Binding OpenInEditorLabel}"/>
+                    </Grid>
+                    <!-- Camera-folder selection actions: the old camera gallery had select-all,
+                         share and delete for a multi-selection; this row keeps them reachable. -->
+                    <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="6"
+                          IsVisible="{Binding ShowCameraSelectionActions}">
+                        <Button Grid.Column="0" Classes="obsidian-secondary"
+                                Command="{Binding SelectAllPhotosCommand}"
+                                Height="32" Padding="10,0" FontSize="11"
+                                Content="{loc:Loc SelectAll}"/>
+                        <Button Grid.Column="1" Classes="obsidian-secondary"
+                                Command="{Binding ShareSelectedCommand}"
+                                Height="32" Padding="10,0" FontSize="11"
+                                Content="{loc:Loc CameraGalleryShare}"/>
+                        <Button Grid.Column="2" Classes="obsidian-secondary"
+                                Command="{Binding DeleteSelectedCommand}"
+                                Height="32" Padding="10,0" FontSize="11"
+                                Content="{loc:Loc Delete}"/>
+                        <Button Grid.Column="3" Classes="obsidian-secondary"
+                                Command="{Binding ClearSelectionCommand}"
+                                Height="32" Padding="10,0" FontSize="11"
+                                Content="{loc:Loc Cancel}"/>
+                    </Grid>
+                </StackPanel>
                 </Panel>
             </Border>
         </Panel>

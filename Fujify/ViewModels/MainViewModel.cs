@@ -34,6 +34,7 @@ using Fujify.Common;
 using Fujify.Localization;
 using Fujify.Models;
 using Fujify.Services;
+using Fujify.Services.Camera;
 using Fujify.Views;
 
 namespace Fujify.ViewModels
@@ -142,12 +143,19 @@ namespace Fujify.ViewModels
                     PhotoEditor.OpenPaths(paths, selectFirst: true);
                     IsPhotoEditorActive = true;
                 },
-                closeLibrary: () => IsLibraryOpen = false);
+                closeLibrary: () => IsLibraryOpen = false,
+                exitScope: ExitCameraLibraryToCamera);
             Library.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(LibraryViewModel.PhotoCountLabel))
                 {
                     OnPropertyChanged(nameof(PhoneTopSubtitleText));
+                }
+                else if (e.PropertyName == nameof(LibraryViewModel.IsScopedView))
+                {
+                    OnPropertyChanged(nameof(PhoneTopTitleText));
+                    OnPropertyChanged(nameof(PhoneTopSubtitleText));
+                    OnPropertyChanged(nameof(ShowPhoneLibraryAddFolder));
                 }
             };
             ToggleLibraryCommand = new RelayCommand(() => IsLibraryOpen = !IsLibraryOpen);
@@ -177,41 +185,8 @@ namespace Fujify.ViewModels
                     }
                 },
                 closeCameraCallback: () => IsCameraActive = false);
-            CameraGallery = new CameraGalleryViewModel(
-                openInEditor: path =>
-                {
-                    IsCameraGalleryOpen = false;
-                    IsCameraActive = false;
-                    if (IsPhoneLayout)
-                    {
-                        IsLibraryOpen = false;
-                    }
-                    PhotoEditor.OpenPaths(new[] { path }, selectFirst: true);
-                    IsPhotoEditorActive = true;
-                },
-                closeRequested: () =>
-                {
-                    // Closing the gallery returns to the live camera, not the editor/library.
-                    IsCameraGalleryOpen = false;
-                    IsCameraActive = true;
-                },
-                dialogService: _dialogService);
-            OpenCameraGalleryCommand = new RelayCommand(() =>
-            {
-                IsCameraActive = false;
-                IsCameraGalleryOpen = true;
-                _ = CameraGallery.RefreshAsync();
-            });
-            CloseCameraGalleryCommand = new RelayCommand(() =>
-            {
-                IsCameraGalleryOpen = false;
-                IsCameraActive = true;
-            });
-            SelectCameraModeCommand = new RelayCommand(() =>
-            {
-                IsCameraGalleryOpen = false;
-                IsCameraActive = true;
-            });
+            OpenCameraGalleryCommand = new RelayCommand(OpenCameraCaptureLibrary);
+            SelectCameraModeCommand = new RelayCommand(() => IsCameraActive = true);
             CloseCameraModeCommand = new RelayCommand(() => IsCameraActive = false);
             if (_isPhotoEditorActive)
             {
@@ -629,7 +604,6 @@ namespace Fujify.ViewModels
         public PhotoEditorViewModel PhotoEditor { get; }
         public LibraryViewModel Library { get; }
         public PhotoCameraViewModel Camera { get; }
-        public CameraGalleryViewModel CameraGallery { get; }
         public ICommand SelectBatchModeCommand { get; }
         public ICommand SelectEditorModeCommand { get; }
         public ICommand ToggleLibraryCommand { get; }
@@ -638,9 +612,9 @@ namespace Fujify.ViewModels
         public ICommand CloseCameraModeCommand { get; }
         public ICommand OpenInPhotoEditorCommand { get; }
         public ICommand OpenCameraGalleryCommand { get; }
-        public ICommand CloseCameraGalleryCommand { get; }
 
         private bool _isLibraryOpen;
+        private bool _libraryReturnsToCamera;
         public bool IsLibraryOpen
         {
             get => _isLibraryOpen;
@@ -654,10 +628,21 @@ namespace Fujify.ViewModels
                         // decode only run once the view is actually opened.
                         Library.EnsureLoaded();
                     }
+                    else
+                    {
+                        if (Library.IsScopedView)
+                        {
+                            Library.CloseScope();
+                        }
+                        _libraryReturnsToCamera = false;
+                    }
                     RaiseMobileNavProperties();
                 }
             }
         }
+
+        /// <summary>True while the Library was opened from the camera, so Back must return there.</summary>
+        public bool IsCameraLibraryOpen => _libraryReturnsToCamera;
 
         public bool IsMobileCameraSupported => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
 
@@ -684,26 +669,18 @@ namespace Fujify.ViewModels
                     RaiseMobileNavProperties();
                     if (value)
                     {
-                        IsCameraGalleryOpen = false;
+                        if (Library.IsScopedView)
+                        {
+                            _libraryReturnsToCamera = false;
+                            Library.CloseScope();
+                            IsLibraryOpen = false;
+                        }
                         _ = Camera.StartCameraSessionAsync();
                     }
                     else
                     {
                         _ = Camera.StopCameraSessionAsync();
                     }
-                }
-            }
-        }
-
-        private bool _isCameraGalleryOpen;
-        public bool IsCameraGalleryOpen
-        {
-            get => _isCameraGalleryOpen;
-            set
-            {
-                if (SetProperty(ref _isCameraGalleryOpen, value))
-                {
-                    RaiseMobileNavProperties();
                 }
             }
         }
@@ -753,26 +730,22 @@ namespace Fujify.ViewModels
         public bool ShowPhoneConvertClear => HasFiles && IsMobileConvertNavActive;
         public bool ShowPhoneFloatingNav => IsPhoneLayout
             && !IsCameraActive
-            && !IsCameraGalleryOpen
             && !IsPreferencesModal
             && !IsAboutModal
             && !IsMultiSelectMode
             && !IsMobileSidebarOpen
             && !IsBottomSheetOpen;
 
-        /// <summary>
-        /// The full-screen gallery presentation is shared by phones and tablets; only the camera
-        /// entry points differ by layout. It is shown whenever the gallery is open.
-        /// </summary>
-        public bool ShowCameraGallery => IsCameraGalleryOpen;
-
         public string PhoneTopTitleText => IsLibraryOpen
-            ? "Library"
+            ? (Library.IsScopedView ? Library.ScopeTitle : "Library")
             : (IsPhotoEditorActive ? LocalizationManager.Tr("NavEditor") : "Fujifier");
 
         public string PhoneTopSubtitleText => IsLibraryOpen
-            ? Library.PhotoCountLabel
+            ? (Library.IsScopedView ? Library.ScopeSubtitle : Library.PhotoCountLabel)
             : HeaderSubtitleText;
+
+        /// <summary>Adding catalog folders is hidden while the Library is scoped to the camera folder.</summary>
+        public bool ShowPhoneLibraryAddFolder => ShowPhoneLibraryScreen && !Library.IsScopedView;
 
         private void RaiseMobileNavProperties()
         {
@@ -786,7 +759,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ShowPhoneHeaderBar));
             OnPropertyChanged(nameof(ShowPhoneConvertClear));
             OnPropertyChanged(nameof(ShowPhoneFloatingNav));
-            OnPropertyChanged(nameof(ShowCameraGallery));
+            OnPropertyChanged(nameof(ShowPhoneLibraryAddFolder));
             OnPropertyChanged(nameof(PhoneTopTitleText));
             OnPropertyChanged(nameof(PhoneTopSubtitleText));
         }
@@ -2684,6 +2657,25 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
+        /// Camera gallery entry: opens the Library on the camera capture folder without
+        /// registering that folder in the catalog, and remembers that Back returns to the camera.
+        /// </summary>
+        private void OpenCameraCaptureLibrary()
+        {
+            _libraryReturnsToCamera = true;
+            IsCameraActive = false;
+            Library.OpenScoped(CameraCaptureGalleryService.TryResolveCaptureDirectory(), LibraryScope.CameraFolder);
+            IsLibraryOpen = true;
+        }
+
+        /// <summary>Closes the camera-scoped Library and reopens the live viewfinder.</summary>
+        private void ExitCameraLibraryToCamera()
+        {
+            IsLibraryOpen = false;
+            IsCameraActive = true;
+        }
+
+        /// <summary>
         /// Handles back button or back gesture navigation (Android/mobile).
         /// Returns true if an open view/modal/drawer was handled (closed);
         /// returns false if already on the root main screen and ready for exit confirmation.
@@ -2721,22 +2713,6 @@ namespace Fujify.ViewModels
                 return true;
             }
 
-            // 0.6 If the camera gallery is open, close its viewer first, then the gallery itself.
-            // The gallery always closes back to the live camera (not the editor/library).
-            if (IsCameraGalleryOpen)
-            {
-                if (CameraGallery.IsDetailOpen)
-                {
-                    CameraGallery.CloseDetailCommand.Execute(null);
-                }
-                else
-                {
-                    IsCameraGalleryOpen = false;
-                    IsCameraActive = true;
-                }
-                return true;
-            }
-
             // 0.7 Library photo viewer: dismiss the info sheet first, then the viewer itself.
             if (Library.Viewer.IsOpen)
             {
@@ -2748,6 +2724,14 @@ namespace Fujify.ViewModels
                 {
                     Library.Viewer.Close();
                 }
+                return true;
+            }
+
+            // 0.8 The Library was opened from the camera: Back returns to the viewfinder
+            // (the viewer, if one was open, was closed above).
+            if (IsLibraryOpen && _libraryReturnsToCamera)
+            {
+                ExitCameraLibraryToCamera();
                 return true;
             }
 

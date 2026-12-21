@@ -99,6 +99,14 @@ namespace Fujify.ViewModels
                 return;
             }
 
+            // Videos have no still frame the embedded extractor understands; scanning a whole
+            // clip for a JPEG marker would be pure waste, so the tile stays on its dark frame
+            // and the viewer shows its no-preview state.
+            if (item.IsVideo)
+            {
+                return;
+            }
+
             var cached = _thumbnailCache.TryGet(item.FilePath);
             if (cached != null)
             {
@@ -244,12 +252,21 @@ namespace Fujify.ViewModels
 
         private async Task<bool> ConfirmDeleteAsync(int count)
         {
-            string title = count == 1
-                ? LocalizationManager.Tr("PhotoViewerDeleteConfirmTitle")
-                : LocalizationManager.TrFormat("PhotoViewerDeleteConfirmTitleMultiple", count);
-            string message = count == 1
-                ? LocalizationManager.Tr("PhotoViewerDeleteConfirmMessage")
-                : LocalizationManager.TrFormat("PhotoViewerDeleteConfirmMessageMultiple", count);
+            bool cameraFolder = IsCameraFolderScope;
+            string title = cameraFolder
+                ? (count == 1
+                    ? LocalizationManager.Tr("CameraGalleryDeleteConfirmTitle")
+                    : LocalizationManager.TrFormat("CameraGalleryDeleteConfirmTitleMultiple", count))
+                : (count == 1
+                    ? LocalizationManager.Tr("PhotoViewerDeleteConfirmTitle")
+                    : LocalizationManager.TrFormat("PhotoViewerDeleteConfirmTitleMultiple", count));
+            string message = cameraFolder
+                ? (count == 1
+                    ? LocalizationManager.Tr("CameraGalleryDeleteConfirmMessage")
+                    : LocalizationManager.TrFormat("CameraGalleryDeleteConfirmMessageMultiple", count))
+                : (count == 1
+                    ? LocalizationManager.Tr("PhotoViewerDeleteConfirmMessage")
+                    : LocalizationManager.TrFormat("PhotoViewerDeleteConfirmMessageMultiple", count));
 
             try
             {
@@ -267,12 +284,15 @@ namespace Fujify.ViewModels
             }
         }
 
-        private static bool DeleteLibraryFile(string filePath)
+        private bool DeleteLibraryFile(string filePath)
         {
             try
             {
-                // Catalog photos are the user's originals: trash them, never hard delete.
-                return FileTrashHelper.SendToTrash(filePath);
+                // Camera captures are app-created files the user asked to delete; catalog
+                // photos are the user's originals and are only ever moved to the trash.
+                return IsCameraFolderScope
+                    ? FileTrashHelper.DeleteUserCreatedFile(filePath)
+                    : FileTrashHelper.SendToTrash(filePath);
             }
             catch (Exception ex)
             {
@@ -283,9 +303,10 @@ namespace Fujify.ViewModels
 
         private async Task ShowDeleteFailedAsync(IReadOnlyList<string> fileNames)
         {
-            string title = LocalizationManager.Tr("PhotoViewerDeleteFailedTitle");
+            string title = LocalizationManager.Tr(
+                IsCameraFolderScope ? "CameraGalleryDeleteFailedTitle" : "PhotoViewerDeleteFailedTitle");
             string message = LocalizationManager.TrFormat(
-                "PhotoViewerDeleteFailedMessage",
+                IsCameraFolderScope ? "CameraGalleryDeleteFailedMessage" : "PhotoViewerDeleteFailedMessage",
                 string.Join(", ", fileNames));
 
             try
@@ -302,11 +323,21 @@ namespace Fujify.ViewModels
 
         IReadOnlyList<IPhotoViewerItem> IPhotoViewerHost.ViewerItems => FilteredPhotos;
 
-        bool IPhotoViewerHost.CanShare =>
+        /// <summary>Share needs a platform share-sheet hook registered by the head.</summary>
+        public bool CanShare =>
             MobileCameraServiceRegistry.PlatformShareFileCallback != null
             || MobileCameraServiceRegistry.PlatformShareFilesCallback != null;
 
-        bool IPhotoViewerHost.CanOpenInEditor(IPhotoViewerItem item) => _openInEditor != null;
+        /// <summary>Multi-item share for the scoped camera selection bar.</summary>
+        public bool CanShareSelection => HasSelection && CanShare;
+
+        /// <summary>True while the scoped camera selection actions are worth showing.</summary>
+        public bool ShowCameraSelectionActions => IsCameraFolderScope && HasSelection;
+
+        bool IPhotoViewerHost.CanShare => CanShare;
+
+        bool IPhotoViewerHost.CanOpenInEditor(IPhotoViewerItem item) =>
+            _openInEditor != null && (!IsCameraFolderScope || item.IsDng);
 
         void IPhotoViewerHost.OpenInEditor(IPhotoViewerItem item)
         {
@@ -323,7 +354,26 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            var paths = items.Select(item => item.FilePath).ToList();
+            SharePaths(items.Select(item => item.FilePath).ToList());
+        }
+
+        private void ShareSelected()
+        {
+            if (!CanShareSelection)
+            {
+                return;
+            }
+
+            SharePaths(FilteredPhotos.Where(item => item.IsSelected).Select(item => item.FilePath).ToList());
+        }
+
+        private void SharePaths(List<string> paths)
+        {
+            if (paths.Count == 0)
+            {
+                return;
+            }
+
             MaterializeAndDispatch(paths, resolved =>
             {
                 try
@@ -347,6 +397,38 @@ namespace Fujify.ViewModels
             });
         }
 
+        private async Task DeleteSelectedAsync()
+        {
+            var targets = FilteredPhotos.Where(item => item.IsSelected).ToList();
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
+            if (!await ConfirmDeleteAsync(targets.Count))
+            {
+                return;
+            }
+
+            var failedNames = new List<string>();
+            foreach (var item in targets)
+            {
+                if (DeleteLibraryFile(item.FilePath))
+                {
+                    RemovePhotoItem(item);
+                }
+                else
+                {
+                    failedNames.Add(item.FileName);
+                }
+            }
+
+            if (failedNames.Count > 0)
+            {
+                await ShowDeleteFailedAsync(failedNames);
+            }
+        }
+
         Task<bool> IPhotoViewerHost.ConfirmDeleteAsync(int count) => ConfirmDeleteAsync(count);
 
         bool IPhotoViewerHost.DeleteFile(string filePath) => DeleteLibraryFile(filePath);
@@ -363,6 +445,7 @@ namespace Fujify.ViewModels
 
         private static string GetShareMimeType(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
         {
+            ".jpg" or ".jpeg" => "image/jpeg",
             ".dng" => "image/x-adobe-dng",
             ".raf" => "image/x-fuji-raf",
             ".arw" => "image/x-sony-arw",
@@ -372,6 +455,9 @@ namespace Fujify.ViewModels
             ".orf" => "image/x-olympus-orf",
             ".rw2" => "image/x-panasonic-rw2",
             ".pef" => "image/x-pentax-pef",
+            ".mp4" => "video/mp4",
+            ".mov" => "video/quicktime",
+            ".m4v" => "video/x-m4v",
             _ => "image/tiff"
         };
     }
