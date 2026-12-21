@@ -5804,7 +5804,7 @@ namespace Fujify.ViewModels
         }
 
         private static string BuildFilmThumbParamsKey(EditorPhotoItem photo, RawEditParameters p) =>
-            $"{photo.FilePath}|{p.WhiteBalance}|{p.TemperatureKelvin:F0}|{p.Tint:F1}|{p.WbShiftRed}|{p.WbShiftBlue}|{p.ExposureEv:F2}|{p.Contrast:F1}|{p.Highlights:F1}|{p.Shadows:F1}|{p.Whites:F1}|{p.Blacks:F1}|{(int)p.DynamicRange}|{p.Saturation:F1}|{p.Vibrance:F1}|{p.ColorChrome}|{p.ColorChromeBlue}|{p.MonoFilter}|{p.LutStrength:F0}|{p.LensCorrectionMode}|{p.LensProfileModel}|{p.LensManualDistortion:F0}|{p.LensManualVignette:F0}|{p.HasAnyCurveModifications}";
+            $"{photo.FilePath}|{p.WhiteBalance}|{p.TemperatureKelvin:F0}|{p.Tint:F1}|{p.WbShiftRed}|{p.WbShiftBlue}|{p.ExposureEv:F2}|{p.Contrast:F1}|{p.Highlights:F1}|{p.Shadows:F1}|{p.Whites:F1}|{p.Blacks:F1}|{(int)p.EffectiveDynamicRange}|{p.Saturation:F1}|{p.Vibrance:F1}|{p.ColorChrome}|{p.ColorChromeBlue}|{p.MonoFilter}|{p.LutStrength:F0}|{p.LensCorrectionMode}|{p.LensProfileModel}|{p.LensManualDistortion:F0}|{p.LensManualVignette:F0}|{p.HasAnyCurveModifications}";
 
         private void ScheduleFilmThumbnailsRefresh(bool skipDebounce)
         {
