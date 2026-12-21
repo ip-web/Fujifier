@@ -354,8 +354,10 @@ namespace Fujify.Tests
             }
 
             // Sanity: the walk really collected the inspector settings
-            // (15 in recipe mode, 90+ in the full editor).
-            Assert.True(actual.Count >= 15, $"Only {actual.Count} settings were found in {mode}.");
+            // (14 value-bound settings in recipe mode - dynamic range became the
+            // command-bound DR100/200/400 segmented control in Stage 5 and is
+            // covered by DynamicRangeChoiceContractTests - and 90+ in the full editor).
+            Assert.True(actual.Count >= 14, $"Only {actual.Count} settings were found in {mode}.");
 
             if (mode == EditorWorkMode.FilmRecipe)
             {
