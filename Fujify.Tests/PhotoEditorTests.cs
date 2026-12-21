@@ -1854,10 +1854,10 @@ namespace Fujify.Tests
                     srcFrame[i * 4 + 2] = 180;
                     srcFrame[i * 4 + 3] = 255;
                 }
-                int[] hist = new int[256];
+                var hist = new Fujify.Services.Camera.PreviewHistogram();
                 renderer.ApplyToPreviewBgra(srcFrame, 4, 4, dstFrame, hist);
                 Assert.NotEqual(srcFrame[2], dstFrame[2]); // graded
-                Assert.Equal(16, hist.Sum());
+                Assert.Equal(16, hist.Luma.Sum());
 
                 // Capture still photo -> develops JPEG with active recipe cleanly
                 await camVm.CapturePhotoAsync();
