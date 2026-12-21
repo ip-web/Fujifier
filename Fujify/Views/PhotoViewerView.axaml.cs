@@ -122,9 +122,32 @@ namespace Fujify.Views
             ApplyViewerTransform();
         }
 
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            if (_attachedVm != null)
+            {
+                _attachedVm.PropertyChanged -= OnViewerPropertyChanged;
+                _attachedVm.PropertyChanged += OnViewerPropertyChanged;
+            }
+
+            if (_attachedVm?.IsOpen == true && !_attachedVm.HasPreview)
+            {
+                // A previous detach released the preview; reload it for the reattached view.
+                _attachedVm.ReloadPreview();
+            }
+        }
+
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnDetachedFromVisualTree(e);
+            if (_attachedVm != null)
+            {
+                _attachedVm.PropertyChanged -= OnViewerPropertyChanged;
+                _attachedVm.Zoom.EndPinch();
+                _attachedVm.ReleasePreview();
+            }
+
             _activePointers.Clear();
             _viewerGesture.Reset();
             CancelViewerSlide();
@@ -145,6 +168,21 @@ namespace Fujify.Views
             else if (e.PropertyName == nameof(PhotoViewerViewModel.TransitionVersion))
             {
                 StartViewerSlide();
+            }
+
+            if (e.PropertyName == nameof(PhotoViewerViewModel.IsOpen) && _attachedVm?.IsOpen == true)
+            {
+                // Focus the viewer so Left/PageUp/Right/PageDown reach its key handler even
+                // though the grid tile that opened it keeps focus otherwise. Posted as well so
+                // a closing context menu cannot restore focus to the grid afterwards.
+                Focus();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_attachedVm?.IsOpen == true)
+                    {
+                        Focus();
+                    }
+                }, DispatcherPriority.Input);
             }
         }
 

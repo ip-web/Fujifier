@@ -5,6 +5,7 @@
              xmlns:controls="using:Fujify.Controls"
              x:Class="Fujify.Views.PhotoViewerView"
              x:DataType="vm:PhotoViewerViewModel"
+             Focusable="True"
              Background="#FF000000">
 
   <UserControl.Styles>

@@ -106,7 +106,10 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(CanOpenInEditor));
                     OnPropertyChanged(nameof(CanShareSelected));
                     OnPropertyChanged(nameof(HasViewerActions));
-                    NotifyCommandStates();
+                    // The position label and both paging bounds read the host list, which can
+                    // change without the index changing (deleting a non-tail item). Raised from
+                    // the item setter as well so the chrome never goes stale.
+                    RaiseNavigationProperties();
                 }
             }
         }
@@ -121,10 +124,7 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _index, value))
                 {
-                    OnPropertyChanged(nameof(PositionLabel));
-                    OnPropertyChanged(nameof(CanGoPrevious));
-                    OnPropertyChanged(nameof(CanGoNext));
-                    NotifyCommandStates();
+                    RaiseNavigationProperties();
                 }
             }
         }
@@ -184,6 +184,9 @@ namespace Fujify.ViewModels
             Index = index;
             CurrentItem = item;
             IsOpen = true;
+            // Even when the index is unchanged (a non-tail delete), the list length changed:
+            // re-raise the position and bounds so the chrome and the next/previous buttons update.
+            RaiseNavigationProperties();
             if (direction != PhotoViewerTransitionDirection.None)
             {
                 // Raised after the selection changed so the view slides the newly selected picture.
@@ -281,6 +284,14 @@ namespace Fujify.ViewModels
         private void CloseInfo()
         {
             IsInfoOpen = false;
+        }
+
+        private void RaiseNavigationProperties()
+        {
+            OnPropertyChanged(nameof(PositionLabel));
+            OnPropertyChanged(nameof(CanGoPrevious));
+            OnPropertyChanged(nameof(CanGoNext));
+            NotifyCommandStates();
         }
 
         private void NotifyCommandStates()

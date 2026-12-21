@@ -407,7 +407,8 @@ namespace Fujify.ViewModels
                         return;
                     }
 
-                    Bitmap? thumbnail = await Task.Run(() => _thumbnailService.GenerateThumbnail(item.FilePath), ct).ConfigureAwait(false);
+                    // Grid tiles never pay a full-resolution decode: embedded preview or placeholder.
+                    Bitmap? thumbnail = await Task.Run(() => _thumbnailService.GenerateThumbnailEmbeddedOnly(item.FilePath), ct).ConfigureAwait(false);
                     if (thumbnail == null)
                     {
                         return;

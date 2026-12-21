@@ -2691,6 +2691,14 @@ namespace Fujify.ViewModels
                 return true;
             }
 
+            // 0.1 A confirmation dialog sits above every screen (including the camera gallery
+            // and the Library viewer): Back must dismiss it, not the screen underneath.
+            if (IsConfirmationModal)
+            {
+                ResolveConfirmation(false);
+                return true;
+            }
+
             // 0.5 If Camera viewfinder is active on mobile, close it cleanly
             if (IsCameraActive)
             {
@@ -2748,13 +2756,6 @@ namespace Fujify.ViewModels
                 {
                     CloseModal();
                 }
-                return true;
-            }
-
-            // 2. If an exit or other confirmation modal is already open, dismiss/cancel it
-            if (IsConfirmationModal)
-            {
-                ResolveConfirmation(false);
                 return true;
             }
 

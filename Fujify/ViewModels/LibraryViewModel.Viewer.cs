@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -42,7 +43,8 @@ namespace Fujify.ViewModels
 
         private ThumbnailCache _thumbnailCache = null!;
         private CancellationTokenSource? _thumbnailCts;
-        private readonly HashSet<string> _pendingThumbnails = new(StringComparer.OrdinalIgnoreCase);
+        // Touched from the UI thread, the decode continuations and ResetThumbnailPipeline.
+        private readonly ConcurrentDictionary<string, byte> _pendingThumbnails = new(StringComparer.OrdinalIgnoreCase);
         private readonly SemaphoreSlim _thumbnailGate = new(ThumbnailConcurrency, ThumbnailConcurrency);
         private readonly Dictionary<string, LibraryPhotoItem> _itemsByPath = new(StringComparer.OrdinalIgnoreCase);
 
@@ -111,7 +113,7 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            if (!_pendingThumbnails.Add(item.FilePath))
+            if (!_pendingThumbnails.TryAdd(item.FilePath, 0))
             {
                 return;
             }
@@ -183,7 +185,7 @@ namespace Fujify.ViewModels
             }
             finally
             {
-                _pendingThumbnails.Remove(item.FilePath);
+                _pendingThumbnails.TryRemove(item.FilePath, out _);
             }
         }
 
@@ -200,8 +202,10 @@ namespace Fujify.ViewModels
         /// <summary>Cancels in-flight decodes and drops the cache (folder change / close).</summary>
         private void ResetThumbnailPipeline()
         {
+            // Cancel but do not dispose: in-flight decodes still hold this token while they
+            // unwind. The source owns no unmanaged handle (WaitHandle is never touched), so it is
+            // left to the GC instead of risking an ObjectDisposedException in a decode.
             _thumbnailCts?.Cancel();
-            _thumbnailCts?.Dispose();
             _thumbnailCts = null;
             _pendingThumbnails.Clear();
             _itemsByPath.Clear();

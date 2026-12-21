@@ -1033,6 +1033,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(OpenInEditorLabel));
             (SelectAllPhotosCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ClearSelectionCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (OpenViewerCommand as RelayCommand<LibraryPhotoItem>)?.NotifyCanExecuteChanged();
             (OpenSelectedViewerCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (OpenSelectedInConvertCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (OpenSelectedInEditorCommand as RelayCommand)?.NotifyCanExecuteChanged();

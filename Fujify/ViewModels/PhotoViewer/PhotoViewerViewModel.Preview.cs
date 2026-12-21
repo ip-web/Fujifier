@@ -30,6 +30,10 @@ namespace Fujify.ViewModels
     /// <summary>Preview decode of the shared viewer: one cancellable 2048px decode per item.</summary>
     public sealed partial class PhotoViewerViewModel
     {
+        // One 2048px decode at a time: a burst of swipes used to start several multi-MB
+        // decodes that were all discarded except the last. Waiters observe cancellation and
+        // exit without decoding, so the newest request wins the next slot.
+        private readonly SemaphoreSlim _previewGate = new(1, 1);
         private CancellationTokenSource? _previewCts;
         private Bitmap? _preview;
         private bool _isPreviewLoading;
@@ -78,8 +82,16 @@ namespace Fujify.ViewModels
         private async Task LoadPreviewAsync(IPhotoViewerItem item, CancellationTokenSource cts)
         {
             var ct = cts.Token;
+            bool acquired = false;
             try
             {
+                await _previewGate.WaitAsync(ct).ConfigureAwait(false);
+                acquired = true;
+                if (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 // Library catalog entries can be SAF/content paths; the platform materializer is
                 // the single seam that turns them into a readable local path.
                 string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
@@ -127,6 +139,11 @@ namespace Fujify.ViewModels
             }
             finally
             {
+                if (acquired)
+                {
+                    _previewGate.Release();
+                }
+
                 if (Dispatcher.UIThread.CheckAccess())
                 {
                     if (ReferenceEquals(_previewCts, cts))
@@ -159,9 +176,23 @@ namespace Fujify.ViewModels
             }
 
             _previewCts?.Cancel();
-            _previewCts?.Dispose();
+            // Not disposed here: an in-flight decode still holds this token while it unwinds.
+            // The source owns no unmanaged handle (WaitHandle is never touched), so the GC
+            // reclaims it instead of risking an ObjectDisposedException in the decode.
             _previewCts = null;
             DisposePreview();
+        }
+
+        /// <summary>Stops the preview decode and drops its bitmap (used when the view detaches).</summary>
+        internal void ReleasePreview() => CancelPreviewLoad();
+
+        /// <summary>Restarts the preview decode for the current item after a reattach.</summary>
+        internal void ReloadPreview()
+        {
+            if (IsOpen && _currentItem != null)
+            {
+                StartPreviewLoad(_currentItem);
+            }
         }
 
         private void SetPreviewLoading(bool value)

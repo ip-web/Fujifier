@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Fujify.ViewModels;
 using Xunit;
@@ -125,6 +126,50 @@ namespace Fujify.Tests
 
             Assert.False(vm.IsCameraActive);
             Assert.False(vm.Camera.IsCameraOptionsOpen);
+        }
+
+        [Fact]
+        public void HandleBackAction_WithLibraryViewerOpen_ClosesTheViewerBeforeTheLibrary()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.UpdateLayoutMode(390, 844);
+            vm.SelectLibraryModeCommand.Execute(null);
+            vm.Library.FilteredPhotos.Add(new LibraryPhotoItem(
+                Path.Combine(Path.GetTempPath(), "FUJI_0001.RAF"), 1024, hasCatalogEdits: false));
+            vm.Library.Viewer.OpenAt(0);
+
+            Assert.True(vm.Library.Viewer.IsOpen);
+            Assert.True(vm.IsLibraryOpen);
+
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.Library.Viewer.IsOpen);
+            Assert.True(vm.IsLibraryOpen, "The first Back closes the viewer, not the Library.");
+
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.IsLibraryOpen);
+        }
+
+        [Fact]
+        public void HandleBackAction_WithConfirmationOverTheViewer_DismissesTheConfirmationFirst()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.UpdateLayoutMode(390, 844);
+            vm.SelectLibraryModeCommand.Execute(null);
+            vm.Library.FilteredPhotos.Add(new LibraryPhotoItem(
+                Path.Combine(Path.GetTempPath(), "FUJI_0002.RAF"), 1024, hasCatalogEdits: false));
+            vm.Library.Viewer.OpenAt(0);
+
+            var confirmation = vm.ShowConfirmationModalAsync("Delete photo?", "Are you sure?");
+            Assert.True(vm.IsConfirmationModal);
+            Assert.True(vm.Library.Viewer.IsOpen);
+
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.IsConfirmationModal, "Back dismisses the dialog above the viewer.");
+            Assert.True(vm.Library.Viewer.IsOpen, "The viewer must stay open while the dialog is dismissed.");
+            Assert.True(confirmation.IsCompleted);
+
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.Library.Viewer.IsOpen);
         }
     }
 }

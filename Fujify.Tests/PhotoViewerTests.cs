@@ -28,6 +28,7 @@ using Avalonia.Platform;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Services;
 using Fujify.ViewModels;
+using Fujify.Views;
 using Xunit;
 
 namespace Fujify.Tests;
@@ -253,6 +254,31 @@ public sealed class PhotoViewerTests
     }
 
     [Fact]
+    public async Task Delete_NonTailItem_RaisesPositionAndPagingNotifications()
+    {
+        var (viewer, host) = CreateViewer(4);
+        viewer.OpenAt(1);
+        int indexBefore = viewer.Index;
+
+        var raised = new List<string?>();
+        int nextCanExecuteChanged = 0;
+        viewer.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+        viewer.NextCommand.CanExecuteChanged += (_, _) => nextCanExecuteChanged++;
+
+        await ExecuteAsync(viewer.DeleteCommand);
+
+        // The index is unchanged by a middle delete, so only explicit re-raises can update
+        // the chrome: the position label and both bounds must be among the notifications.
+        Assert.Equal(indexBefore, viewer.Index);
+        Assert.Equal("2 / 3", viewer.PositionLabel);
+        Assert.Contains(nameof(PhotoViewerViewModel.PositionLabel), raised);
+        Assert.Contains(nameof(PhotoViewerViewModel.CanGoPrevious), raised);
+        Assert.Contains(nameof(PhotoViewerViewModel.CanGoNext), raised);
+        Assert.True(nextCanExecuteChanged > 0, "The Next button must be asked to re-evaluate after a delete.");
+        Assert.Equal(3, host.Items.Count);
+    }
+
+    [Fact]
     public async Task Delete_CancelledOrFailed_KeepsTheItemAndReportsTheFailure()
     {
         var (viewer, host) = CreateViewer(1);
@@ -400,5 +426,22 @@ public sealed class PhotoViewerTests
         Assert.Contains(third, cleared);
         Assert.Equal(0, cache.CurrentBytes);
         Assert.Equal(0, cache.Count);
+    }
+
+    [Fact]
+    public void PhotoViewerView_ShouldBeFocusableAndRoutePagingKeys()
+    {
+        AvaloniaTestHost.EnsureInitialized();
+        var (viewer, _) = CreateViewer(3);
+        viewer.OpenAt(0);
+
+        var view = new PhotoViewerView { DataContext = viewer };
+        Assert.True(view.Focusable, "The viewer must be able to take keyboard focus when it opens.");
+
+        var keyArgs = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Right };
+        view.RaiseEvent(keyArgs);
+
+        Assert.True(keyArgs.Handled);
+        Assert.Equal(1, viewer.Index);
     }
 }
