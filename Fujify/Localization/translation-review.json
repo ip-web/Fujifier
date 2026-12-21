@@ -406,7 +406,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -833,7 +832,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "es": {
@@ -1196,7 +1196,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -1623,7 +1622,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "de": {
@@ -1986,7 +1986,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -2413,7 +2412,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "it": {
@@ -2797,7 +2797,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -3203,7 +3202,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "ja": {
@@ -3587,7 +3587,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -3993,7 +3992,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "zh": {
@@ -4377,7 +4377,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -4783,7 +4782,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "pt": {
@@ -5167,7 +5167,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -5573,7 +5572,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "ko": {
@@ -5957,7 +5957,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -6363,7 +6362,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "nl": {
@@ -6747,7 +6747,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -7153,7 +7152,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "ru": {
@@ -7537,7 +7537,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -7943,7 +7942,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     },
     "pl": {
@@ -8327,7 +8327,6 @@
         "EditorPointColorSatRange",
         "EditorPointColorLumRange",
         "EditorViewportRendering",
-        "EditorViewportRenderingDesc",
         "EditorViewportRenderingAuto",
         "EditorViewportRenderingAutoDefault",
         "EditorViewportRenderingGpu",
@@ -8733,7 +8732,8 @@
         "SettingsCustomLutsDesc",
         "SettingsImportCubeBtn",
         "BackdropBlur",
-        "BackdropBlurDesc"
+        "BackdropBlurDesc",
+        "EditorViewportRenderingDesc"
       ]
     }
   }
