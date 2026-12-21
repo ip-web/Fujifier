@@ -14,8 +14,10 @@ version comes from `Fujify/Fujify.csproj`; do not bump it on a feature branch.
 - [ ] Both workflows parse:
       `python -c "import yaml,glob; [yaml.safe_load(open(f, encoding='utf-8')) for f in glob.glob('.github/workflows/*.yml')]"`
 - [ ] The last `multiplatform.yml` and `greycard-ffi-platforms.yml` runs on
-      `master` are green. The head self-tests are optional (`continue-on-error`):
-      inspect their logs instead of assuming they passed.
+      `master` are green. The `heads-*` jobs of `greycard-ffi-platforms.yml` are
+      optional (`continue-on-error`): inspect their logs instead of assuming
+      they passed. The native self-test steps in `multiplatform.yml` are
+      required.
 - [ ] Natives for every shipped RID are in `Fujify/libs/<RID>` or are built by
       CI (`docs/engine-swap/NATIVE_BUILD.md`).
 - [ ] `presets/lightroom/*.xmp` and the other released assets are unchanged

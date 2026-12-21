@@ -1228,7 +1228,6 @@ The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
 | macOS universal | CI `apple` (lipo) | static only | symbols, fingerprint | lipo output load |
 | iOS device | CI `apple` | built only: no iPhone on a hosted runner | static archive symbols, link | link/run on an iPhone |
 | iOS simulator | CI `apple` | not obtained: the app launches (pid reported) then exits ~13 s later with no managed stdout and no result file in its data container (runs `48720336436`, `49043629989`); startup failure not yet diagnosed | symbols, fingerprint, static link | simulator load; static link with the `-u` roots |
-| iOS xcframework | CI `apple` | packaged only | archive symbols | .NET iOS xcframework head packaging |
 | Android arm64-v8a / x86_64 | `build-greycard-ffi-android.ps1`; CI `greycard-android` (tags and `workflow_dispatch`) | built only: no Android device or emulator on the hosted runner | symbols, fingerprint, ABI immediate, APK packaging | load on an Android device with the new `.so` |
 
 The Android row is built in CI by the `greycard-android` job in
@@ -3143,7 +3142,7 @@ real hardware; the check is what proves it.
 |---|---|
 | Metal adapter up on macOS | Open a RAW in the editor: the capsule reads `GPU: <adapter> · Metal · single-pass` (or `two-pass`) and the host log has `viewport memory budget <N> MiB from host-statistics`. The CI `--family apple` preflight only proves Metal is compiled in. |
 | Metal adapter up on iOS | On a device, open a RAW: the capsule shows Metal and the budget line says `from os-proc-available`. |
-| `os_proc_available_memory()` returns a sane value on device | The host log `viewport memory budget <N> MiB from os-proc-available`: N > 0 and no larger than the device's installed RAM (it is jetsam headroom, not total RAM). A `from system` line means the P/Invoke failed; `[IosMemory] os_proc_available_memory failed: ...` says why. The iOS native self-test does not call this code. |
+| `os_proc_available_memory()` returns a sane value on device | The host log `viewport memory budget <N> MiB from os-proc-available`: N > 0 and no larger than the device's installed RAM (it is jetsam headroom, not total RAM). `from system` means the process figure was unavailable (`os_proc_available_memory` returned 0, e.g. in an app extension, or the call failed); the `[IosMemory] os_proc_available_memory failed: ...` log appears only when the call threw. The iOS native self-test does not call this code. |
 | Real trackpad magnify delivery | Mac with a trackpad, two-finger pinch over the image: focal zoom around the cursor, one crisp settle on lift, no double zoom (manual checklist item 1 below). |
 | Pinch plus two-finger scroll does not double-zoom | Interleave a pinch and a scroll: the wheel handler is suppressed from magnify Started to Ended, so the image zooms once (manual checklist item 2 below). |
 | A 60 MP RAW opens on iOS without a memory kill | Open the 60 MP RAW on the device: no jetsam kill in the device log, the budget line appears, and the FFI's integrated-mobile source cap applies before upload. |

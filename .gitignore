@@ -399,6 +399,8 @@ Fujify.Android/libs/*/libgreycard_ffi.so
 # CI-built GreyCard artifacts fetched by scripts/fetch-greycard-ci-artifacts.ps1.
 Fujify.iOS/Frameworks/*.dylib
 Fujify.iOS/Frameworks/*.a
+# Stale xcframework from fetches before the xcframework production was removed; nothing creates this path now.
+Fujify.iOS/Frameworks/GreyCardFFI.xcframework/
 
 # Fotufilm FFI is built locally by scripts/build-fotufilm-ffi-android.ps1.
 Fujify.Android/libs/*/libfotufilm_ffi.so
