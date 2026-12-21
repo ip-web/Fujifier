@@ -2691,6 +2691,14 @@ namespace Fujify.ViewModels
                 return true;
             }
 
+            // 0.1 A confirmation dialog sits above every screen (including the camera gallery
+            // and the Library viewer): Back must dismiss it, not the screen underneath.
+            if (IsConfirmationModal)
+            {
+                ResolveConfirmation(false);
+                return true;
+            }
+
             // 0.5 If Camera viewfinder is active on mobile, close it cleanly
             if (IsCameraActive)
             {
@@ -2723,6 +2731,20 @@ namespace Fujify.ViewModels
                 return true;
             }
 
+            // 0.7 Library photo viewer: dismiss the info sheet first, then the viewer itself.
+            if (Library.Viewer.IsOpen)
+            {
+                if (Library.Viewer.IsInfoOpen)
+                {
+                    Library.Viewer.CloseInfoCommand.Execute(null);
+                }
+                else
+                {
+                    Library.Viewer.Close();
+                }
+                return true;
+            }
+
             // 1. If Preferences modal (Settings) or About modal is open, close it and return to main screen
             if (IsPreferencesModal || IsAboutModal)
             {
@@ -2734,13 +2756,6 @@ namespace Fujify.ViewModels
                 {
                     CloseModal();
                 }
-                return true;
-            }
-
-            // 2. If an exit or other confirmation modal is already open, dismiss/cancel it
-            if (IsConfirmationModal)
-            {
-                ResolveConfirmation(false);
                 return true;
             }
 

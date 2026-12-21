@@ -933,6 +933,14 @@ namespace Fujify.Localization
                 ["SettingsCustomLutsDesc"] = "Import any third-party 3D .cube LUT (17/33/65 grid). Imported LUTs appear separated inside the Film Simulation menu and live Camera.",
                 ["SettingsImportCubeBtn"] = "Import .cube LUT(s)...",
                 ["EditorMaskDensity"] = "Density",
+                ["PhotoViewerOpen"] = "Open in viewer",
+                ["PhotoViewerTitle"] = "Viewer",
+                ["PhotoViewerDeleteConfirmTitle"] = "Delete photo?",
+                ["PhotoViewerDeleteConfirmTitleMultiple"] = "Delete {0} photos?",
+                ["PhotoViewerDeleteConfirmMessage"] = "Delete this photo? This cannot be undone from the app.",
+                ["PhotoViewerDeleteConfirmMessageMultiple"] = "Delete {0} selected photos? This cannot be undone from the app.",
+                ["PhotoViewerDeleteFailedTitle"] = "Delete failed",
+                ["PhotoViewerDeleteFailedMessage"] = "Could not delete: {0}",
 };
             _translations["en"] = en;
 
@@ -1679,6 +1687,14 @@ namespace Fujify.Localization
             fr["SettingsImportCubeBtn"] = "Importer des LUTs .cube...";
             fr["LanguageMachineReviewPending"] = "Traduction automatique - révision humaine en attente";
             // <<< machine-translated entries (pending human review) <<<
+                        fr["PhotoViewerOpen"] = "Ouvrir dans la visionneuse";
+            fr["PhotoViewerTitle"] = "Visionneuse";
+            fr["PhotoViewerDeleteConfirmTitle"] = "Supprimer la photo ?";
+            fr["PhotoViewerDeleteConfirmTitleMultiple"] = "Supprimer {0} photos ?";
+            fr["PhotoViewerDeleteConfirmMessage"] = "Supprimer cette photo ? Cette action est irréversible dans l'application.";
+            fr["PhotoViewerDeleteConfirmMessageMultiple"] = "Supprimer {0} photos sélectionnées ? Cette action est irréversible dans l'application.";
+            fr["PhotoViewerDeleteFailedTitle"] = "Échec de la suppression";
+            fr["PhotoViewerDeleteFailedMessage"] = "Impossible de supprimer : {0}";
             _translations["fr"] = fr;
 
             // Spanish (Español)
@@ -2424,6 +2440,14 @@ namespace Fujify.Localization
             es["SettingsImportCubeBtn"] = "Importar LUT(s) .cube...";
             es["LanguageMachineReviewPending"] = "Traducido automáticamente - revisión humana pendiente";
             // <<< machine-translated entries (pending human review) <<<
+                        es["PhotoViewerOpen"] = "Abrir en el visor";
+            es["PhotoViewerTitle"] = "Visor";
+            es["PhotoViewerDeleteConfirmTitle"] = "¿Eliminar la foto?";
+            es["PhotoViewerDeleteConfirmTitleMultiple"] = "¿Eliminar {0} fotos?";
+            es["PhotoViewerDeleteConfirmMessage"] = "¿Eliminar esta foto? Esta acción no se puede deshacer desde la aplicación.";
+            es["PhotoViewerDeleteConfirmMessageMultiple"] = "¿Eliminar {0} fotos seleccionadas? Esta acción no se puede deshacer desde la aplicación.";
+            es["PhotoViewerDeleteFailedTitle"] = "Error al eliminar";
+            es["PhotoViewerDeleteFailedMessage"] = "No se pudo eliminar: {0}";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -3169,6 +3193,14 @@ namespace Fujify.Localization
             de["SettingsImportCubeBtn"] = ".cube-LUT(s) importieren...";
             de["LanguageMachineReviewPending"] = "Maschinell übersetzt - menschliche Prüfung ausstehend";
             // <<< machine-translated entries (pending human review) <<<
+                        de["PhotoViewerOpen"] = "Im Viewer öffnen";
+            de["PhotoViewerTitle"] = "Viewer";
+            de["PhotoViewerDeleteConfirmTitle"] = "Foto löschen?";
+            de["PhotoViewerDeleteConfirmTitleMultiple"] = "{0} Fotos löschen?";
+            de["PhotoViewerDeleteConfirmMessage"] = "Dieses Foto löschen? Dies kann in der App nicht rückgängig gemacht werden.";
+            de["PhotoViewerDeleteConfirmMessageMultiple"] = "{0} ausgewählte Fotos löschen? Dies kann in der App nicht rückgängig gemacht werden.";
+            de["PhotoViewerDeleteFailedTitle"] = "Löschen fehlgeschlagen";
+            de["PhotoViewerDeleteFailedMessage"] = "Konnte nicht löschen: {0}";
             _translations["de"] = de;
 
             RegisterItalian();

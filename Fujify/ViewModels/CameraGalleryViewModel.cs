@@ -40,7 +40,7 @@ using Fujify.Services.Camera;
 namespace Fujify.ViewModels
 {
     /// <summary>One camera output shown as a square thumbnail in the in-app gallery.</summary>
-    public sealed class CameraGalleryItemViewModel : ViewModelBase, IDisposable
+    public sealed class CameraGalleryItemViewModel : ViewModelBase, IDisposable, IPhotoViewerItem
     {
         private Bitmap? _thumbnail;
         private bool _isSelected;
@@ -125,25 +125,15 @@ namespace Fujify.ViewModels
         }
     }
 
-    /// <summary>Direction of the viewer slide; <see cref="None"/> means no animation (first open / reload).</summary>
-    public enum CameraGalleryTransitionDirection
-    {
-        None,
-        Next,
-        Previous
-    }
-
     /// <summary>
-    /// Browsable grid of the files written by the in-app camera, plus the full-screen viewer used
-    /// to inspect one capture at a time (paging, pinch/pan/double-tap zoom, share and open-in-editor).
+    /// Browsable grid of the files written by the in-app camera. The full-screen viewer is the
+    /// shared <see cref="PhotoViewerViewModel"/> (also hosted by the Library); this view model
+    /// owns the grid, the long-press multi-selection and the capture-specific host policy.
     /// Refreshes from the staging directory, loads thumbnails off the UI thread, and exposes
     /// open-in-editor / share / close actions.
     /// </summary>
-    public sealed class CameraGalleryViewModel : ViewModelBase
+    public sealed class CameraGalleryViewModel : ViewModelBase, IPhotoViewerHost
     {
-        /// <summary>Viewer decode bound: large enough for pinch detail, small enough for mobile memory.</summary>
-        public const int PreviewMaxDimension = 2048;
-
         private readonly CameraCaptureGalleryService _service;
         private readonly IThumbnailService _thumbnailService;
         private readonly Action<string>? _openInEditor;
@@ -153,18 +143,9 @@ namespace Fujify.ViewModels
         private readonly Func<string, bool>? _deleteFile;
 
         private CancellationTokenSource? _refreshCts;
-        private CancellationTokenSource? _previewCts;
         private bool _isBusy;
         private bool _isEmpty = true;
-        private CameraGalleryItemViewModel? _selectedItem;
-        private bool _isDetailOpen;
-        private int _selectedIndex = -1;
-        private Bitmap? _preview;
-        private bool _isPreviewLoading;
         private bool _isSelectionMode;
-        private bool _isInfoOpen;
-        private CameraGalleryTransitionDirection _viewerTransitionDirection = CameraGalleryTransitionDirection.None;
-        private int _viewerTransitionVersion;
         private IDialogService? _dialogService;
 
         public CameraGalleryViewModel(
@@ -186,17 +167,11 @@ namespace Fujify.ViewModels
             _deleteFile = deleteFile;
             _dialogService = dialogService;
 
+            Viewer = new PhotoViewerViewModel(this, _thumbnailService);
+
             RefreshCommand = new AsyncRelayCommand(RefreshAsync);
             CloseCommand = new RelayCommand(Close);
             SelectCommand = new RelayCommand<CameraGalleryItemViewModel>(Select);
-            CloseDetailCommand = new RelayCommand(CloseDetail);
-            NextCommand = new RelayCommand(Next, () => CanGoNext);
-            PreviousCommand = new RelayCommand(Previous, () => CanGoPrevious);
-            OpenInEditorCommand = new RelayCommand<CameraGalleryItemViewModel>(OpenInEditor, item => item != null && item.IsDng && _openInEditor != null);
-            ShareCommand = new RelayCommand<CameraGalleryItemViewModel>(Share, item => item != null && CanShare);
-            DeleteSelectedCommand = new AsyncRelayCommand(DeleteSelectedAsync, () => SelectedItem != null);
-            OpenInfoCommand = new RelayCommand(OpenInfo, () => SelectedItem != null);
-            CloseInfoCommand = new RelayCommand(CloseInfo);
             EnterSelectionModeCommand = new RelayCommand<CameraGalleryItemViewModel>(EnterSelectionMode);
             ToggleSelectionCommand = new RelayCommand<CameraGalleryItemViewModel>(ToggleSelection);
             SelectAllCommand = new RelayCommand(SelectAll, () => CanSelectAll);
@@ -211,17 +186,12 @@ namespace Fujify.ViewModels
         public ObservableCollection<CameraGalleryItemViewModel> Items { get; } = new();
         public ObservableCollection<CameraGalleryItemViewModel> SelectedItems { get; } = new();
 
+        /// <summary>The shared full-screen viewer, reusable by any screen that implements <see cref="IPhotoViewerHost"/>.</summary>
+        public PhotoViewerViewModel Viewer { get; }
+
         public ICommand RefreshCommand { get; }
         public ICommand CloseCommand { get; }
         public ICommand SelectCommand { get; }
-        public ICommand CloseDetailCommand { get; }
-        public ICommand NextCommand { get; }
-        public ICommand PreviousCommand { get; }
-        public ICommand OpenInEditorCommand { get; }
-        public ICommand ShareCommand { get; }
-        public ICommand DeleteSelectedCommand { get; }
-        public ICommand OpenInfoCommand { get; }
-        public ICommand CloseInfoCommand { get; }
         public ICommand EnterSelectionModeCommand { get; }
         public ICommand ToggleSelectionCommand { get; }
         public ICommand SelectAllCommand { get; }
@@ -230,8 +200,35 @@ namespace Fujify.ViewModels
         public ICommand SelectionShareCommand { get; }
         public ICommand SelectionDeleteCommand { get; }
 
-        /// <summary>Pinch / pan / double-tap state applied by the view's render transform.</summary>
-        public CameraGalleryZoomState ViewerZoom { get; } = new();
+        // Compatibility surface: the grid and the back handler kept addressing the viewer
+        // through the gallery. These forward to the shared viewer instance above.
+        public ICommand CloseDetailCommand => Viewer.CloseCommand;
+        public ICommand NextCommand => Viewer.NextCommand;
+        public ICommand PreviousCommand => Viewer.PreviousCommand;
+        public ICommand OpenInEditorCommand => Viewer.OpenInEditorCommand;
+        public ICommand ShareCommand => Viewer.ShareCommand;
+        public ICommand DeleteSelectedCommand => Viewer.DeleteCommand;
+        public ICommand OpenInfoCommand => Viewer.OpenInfoCommand;
+        public ICommand CloseInfoCommand => Viewer.CloseInfoCommand;
+        public bool IsDetailOpen => Viewer.IsOpen;
+        public IPhotoViewerItem? SelectedItem => Viewer.CurrentItem;
+        public int SelectedIndex => Viewer.Index;
+        public string PositionLabel => Viewer.PositionLabel;
+        public bool CanGoPrevious => Viewer.CanGoPrevious;
+        public bool CanGoNext => Viewer.CanGoNext;
+        public PhotoViewerTransitionDirection ViewerTransitionDirection => Viewer.TransitionDirection;
+        public int ViewerTransitionVersion => Viewer.TransitionVersion;
+        public bool IsInfoOpen => Viewer.IsInfoOpen;
+        public PhotoViewerZoomState ViewerZoom => Viewer.Zoom;
+        public bool CanOpenSelectedInEditor => Viewer.CanOpenInEditor;
+        public bool HasViewerActions => Viewer.HasViewerActions;
+        public bool HasPreview => Viewer.HasPreview;
+        public bool HasNoPreview => Viewer.HasNoPreview;
+        public bool IsPreviewLoading => Viewer.IsPreviewLoading;
+        public Avalonia.Media.Imaging.Bitmap? PreviewBitmap => Viewer.PreviewBitmap;
+        public bool CanShareSelected => Viewer.CanShareSelected;
+        public bool HasSelection => Viewer.HasSelection;
+        public bool HandleViewerKey(Key key) => Viewer.HandleViewerKey(key);
 
         public bool IsBusy
         {
@@ -252,81 +249,6 @@ namespace Fujify.ViewModels
         }
 
         public bool HasItems => !_isEmpty;
-
-        public CameraGalleryItemViewModel? SelectedItem
-        {
-            get => _selectedItem;
-            private set
-            {
-                if (SetProperty(ref _selectedItem, value))
-                {
-                    if (_isInfoOpen)
-                    {
-                        IsInfoOpen = false;
-                    }
-
-                    OnPropertyChanged(nameof(HasSelection));
-                    OnPropertyChanged(nameof(HasNoPreview));
-                    OnPropertyChanged(nameof(CanOpenSelectedInEditor));
-                    OnPropertyChanged(nameof(CanShareSelected));
-                    OnPropertyChanged(nameof(HasViewerActions));
-                    NotifyCommandStates();
-                }
-            }
-        }
-
-        public bool HasSelection => _selectedItem != null;
-
-        public int SelectedIndex
-        {
-            get => _selectedIndex;
-            private set
-            {
-                if (SetProperty(ref _selectedIndex, value))
-                {
-                    OnPropertyChanged(nameof(PositionLabel));
-                    OnPropertyChanged(nameof(CanGoPrevious));
-                    OnPropertyChanged(nameof(CanGoNext));
-                    NotifyCommandStates();
-                }
-            }
-        }
-
-        /// <summary>One-based viewer position, e.g. "2 / 8". Empty while the grid is shown.</summary>
-        public string PositionLabel => _selectedIndex >= 0 && Items.Count > 0
-            ? $"{_selectedIndex + 1} / {Items.Count}"
-            : string.Empty;
-
-        public bool CanGoPrevious => _selectedIndex > 0 && _selectedIndex < Items.Count;
-
-        public bool CanGoNext => _selectedIndex >= 0 && _selectedIndex < Items.Count - 1;
-
-        /// <summary>Direction of the most recent viewer page change; consumed by the view's slide animation.</summary>
-        public CameraGalleryTransitionDirection ViewerTransitionDirection
-        {
-            get => _viewerTransitionDirection;
-            private set => SetProperty(ref _viewerTransitionDirection, value);
-        }
-
-        /// <summary>Incremented after each animated page change so the view can start one slide per navigation.</summary>
-        public int ViewerTransitionVersion
-        {
-            get => _viewerTransitionVersion;
-            private set => SetProperty(ref _viewerTransitionVersion, value);
-        }
-
-        public bool IsDetailOpen
-        {
-            get => _isDetailOpen;
-            private set => SetProperty(ref _isDetailOpen, value);
-        }
-
-        /// <summary>Whether the dismissible info sheet for the selected capture is open.</summary>
-        public bool IsInfoOpen
-        {
-            get => _isInfoOpen;
-            private set => SetProperty(ref _isInfoOpen, value);
-        }
 
         /// <summary>True while the gallery grid is in multi-select mode (long-press started it).</summary>
         public bool IsSelectionMode
@@ -358,41 +280,9 @@ namespace Fujify.ViewModels
         public bool CanShareSelection => IsSelectionMode && SelectedItems.Count > 0
             && MobileCameraServiceRegistry.PlatformShareFilesCallback != null;
 
-        /// <summary>Viewer-sized decode of the selected capture; <c>null</c> until it is ready.</summary>
-        public Bitmap? PreviewBitmap
-        {
-            get => _preview;
-            private set
-            {
-                if (SetProperty(ref _preview, value))
-                {
-                    OnPropertyChanged(nameof(HasPreview));
-                    OnPropertyChanged(nameof(HasNoPreview));
-                }
-            }
-        }
-
-        public bool HasPreview => _preview != null;
-
-        /// <summary>No preview-sized decode and no grid thumbnail: the viewer shows its empty state.</summary>
-        public bool HasNoPreview => _preview == null && (_selectedItem == null || !_selectedItem.HasThumbnail);
-
-        public bool IsPreviewLoading
-        {
-            get => _isPreviewLoading;
-            private set => SetProperty(ref _isPreviewLoading, value);
-        }
-
         /// <summary>Share is only offered when the platform head registered a share-sheet hook.</summary>
         public bool CanShare => MobileCameraServiceRegistry.PlatformShareFileCallback != null
             || MobileCameraServiceRegistry.PlatformShareFilesCallback != null;
-
-        public bool CanShareSelected => CanShare && _selectedItem != null;
-
-        public bool CanOpenSelectedInEditor => _selectedItem?.IsDng == true && _openInEditor != null;
-
-        /// <summary>The viewer's single bottom action panel is shown for every selected capture.</summary>
-        public bool HasViewerActions => _selectedItem != null;
 
         public async Task RefreshAsync()
         {
@@ -479,7 +369,7 @@ namespace Fujify.ViewModels
         private void ReplaceItems(IReadOnlyList<CameraGalleryItemViewModel> items)
         {
             ExitSelectionMode();
-            CloseDetail();
+            Viewer.Close();
 
             foreach (var existing in Items)
             {
@@ -517,7 +407,8 @@ namespace Fujify.ViewModels
                         return;
                     }
 
-                    Bitmap? thumbnail = await Task.Run(() => _thumbnailService.GenerateThumbnail(item.FilePath), ct).ConfigureAwait(false);
+                    // Grid tiles never pay a full-resolution decode: embedded preview or placeholder.
+                    Bitmap? thumbnail = await Task.Run(() => _thumbnailService.GenerateThumbnailEmbeddedOnly(item.FilePath), ct).ConfigureAwait(false);
                     if (thumbnail == null)
                     {
                         return;
@@ -574,7 +465,7 @@ namespace Fujify.ViewModels
         {
             if (item == null)
             {
-                CloseDetail();
+                Viewer.Close();
                 return;
             }
 
@@ -584,122 +475,7 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            int index = Items.IndexOf(item);
-            if (index < 0)
-            {
-                return;
-            }
-
-            OpenViewer(index, CameraGalleryTransitionDirection.None);
-        }
-
-        private void Next()
-        {
-            if (CanGoNext)
-            {
-                OpenViewer(_selectedIndex + 1, CameraGalleryTransitionDirection.Next);
-            }
-        }
-
-        private void Previous()
-        {
-            if (CanGoPrevious)
-            {
-                OpenViewer(_selectedIndex - 1, CameraGalleryTransitionDirection.Previous);
-            }
-        }
-
-        /// <summary>
-        /// Keyboard paging for the full-screen viewer. Returns true when the key was consumed so the
-        /// view can mark the event handled.
-        /// </summary>
-        public bool HandleViewerKey(Key key)
-        {
-            if (!IsDetailOpen)
-            {
-                return false;
-            }
-
-            switch (key)
-            {
-                case Key.Left:
-                case Key.PageUp:
-                    Previous();
-                    return true;
-                case Key.Right:
-                case Key.PageDown:
-                    Next();
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
-        /// <summary>
-        /// Opens the viewer on <paramref name="index"/>. Paging clamps at both ends (standard
-        /// gallery behaviour); an out-of-range index closes the viewer instead of throwing.
-        /// </summary>
-        private void OpenViewer(int index, CameraGalleryTransitionDirection direction = CameraGalleryTransitionDirection.None)
-        {
-            if (index < 0 || index >= Items.Count)
-            {
-                CloseDetail();
-                return;
-            }
-
-            var item = Items[index];
-            ViewerZoom.Reset();
-            ViewerTransitionDirection = direction;
-            SelectedIndex = index;
-            SelectedItem = item;
-            IsDetailOpen = true;
-            if (direction != CameraGalleryTransitionDirection.None)
-            {
-                // Raised after the selection changed so the view slides the newly selected picture.
-                ViewerTransitionVersion++;
-            }
-
-            StartPreviewLoad(item);
-        }
-
-        private void CloseDetail()
-        {
-            IsInfoOpen = false;
-            ViewerTransitionDirection = CameraGalleryTransitionDirection.None;
-
-            if (Dispatcher.UIThread.CheckAccess())
-            {
-                IsPreviewLoading = false;
-            }
-            else
-            {
-                Dispatcher.UIThread.Post(() => IsPreviewLoading = false);
-            }
-
-            _previewCts?.Cancel();
-            _previewCts?.Dispose();
-            _previewCts = null;
-
-            DisposePreview();
-            ViewerZoom.Reset();
-            IsDetailOpen = false;
-            SelectedItem = null;
-            SelectedIndex = -1;
-        }
-
-        private void OpenInfo()
-        {
-            if (_selectedItem == null || !IsDetailOpen)
-            {
-                return;
-            }
-
-            IsInfoOpen = true;
-        }
-
-        private void CloseInfo()
-        {
-            IsInfoOpen = false;
+            Viewer.Open(item);
         }
 
         private void EnterSelectionMode(CameraGalleryItemViewModel? item)
@@ -711,7 +487,7 @@ namespace Fujify.ViewModels
 
             if (IsDetailOpen)
             {
-                CloseDetail();
+                Viewer.Close();
             }
 
             if (!IsSelectionMode)
@@ -800,28 +576,6 @@ namespace Fujify.ViewModels
             NotifyCommandStates();
         }
 
-        private async Task DeleteSelectedAsync()
-        {
-            var item = _selectedItem;
-            if (item == null)
-            {
-                return;
-            }
-
-            if (!await ConfirmDeleteAsync(new[] { item }))
-            {
-                return;
-            }
-
-            if (!TryDeleteFile(item))
-            {
-                await NotifyDeleteFailedAsync(new[] { item.FileName });
-                return;
-            }
-
-            RemoveDeletedItem(item);
-        }
-
         private async Task DeleteSelectionAsync()
         {
             if (!IsSelectionMode || SelectedItems.Count == 0)
@@ -836,7 +590,7 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            if (!await ConfirmDeleteAsync(targets))
+            if (!await ConfirmDeleteAsync(targets.Count))
             {
                 return;
             }
@@ -844,9 +598,9 @@ namespace Fujify.ViewModels
             var failedNames = new List<string>();
             foreach (var item in targets)
             {
-                if (TryDeleteFile(item))
+                if (TryDeleteFile(item.FilePath))
                 {
-                    RemoveDeletedItem(item);
+                    RemoveGalleryItem(item);
                 }
                 else
                 {
@@ -863,86 +617,50 @@ namespace Fujify.ViewModels
             }
         }
 
-        private void RemoveDeletedItem(CameraGalleryItemViewModel item)
+        /// <summary>Removes a deleted item from the grid; the shared viewer owns its own index.</summary>
+        private void RemoveGalleryItem(CameraGalleryItemViewModel item)
         {
-            int index = Items.IndexOf(item);
-            if (index < 0)
-            {
-                if (SelectedItems.Contains(item))
-                {
-                    SelectedItems.Remove(item);
-                }
-
-                item.IsSelected = false;
-                item.Dispose();
-                return;
-            }
-
-            bool wasCurrent = ReferenceEquals(_selectedItem, item);
-            bool viewerWasOpen = IsDetailOpen;
             if (SelectedItems.Contains(item))
             {
                 SelectedItems.Remove(item);
             }
 
             item.IsSelected = false;
-            Items.RemoveAt(index);
-
-            if (wasCurrent)
-            {
-                if (viewerWasOpen && Items.Count > 0)
-                {
-                    // Index now addresses the following item; at the old tail it addresses the previous one.
-                    int nextIndex = Math.Min(index, Items.Count - 1);
-                    OpenViewer(nextIndex, CameraGalleryTransitionDirection.None);
-                }
-                else
-                {
-                    if (viewerWasOpen)
-                    {
-                        CloseDetail();
-                    }
-
-                    SelectedItem = null;
-                    SelectedIndex = -1;
-                }
-            }
-
-            // Dispose only after the viewer has moved to the next/previous item (or closed).
+            Items.Remove(item);
             item.Dispose();
             NotifyItemsChanged();
         }
 
-        private bool TryDeleteFile(CameraGalleryItemViewModel item)
+        private bool TryDeleteFile(string filePath)
         {
             try
             {
                 // A capture delete is an explicit user action on an app-created file, not the
                 // trash-only rule that protects conversion originals.
                 var delete = _deleteFile ?? FileTrashHelper.DeleteUserCreatedFile;
-                bool deleted = delete(item.FilePath);
+                bool deleted = delete(filePath);
                 if (!deleted)
                 {
-                    Debug.WriteLine($"[CameraGallery] Could not delete '{item.FilePath}'.");
+                    Debug.WriteLine($"[CameraGallery] Could not delete '{filePath}'.");
                 }
 
                 return deleted;
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[CameraGallery] Delete failed for '{item.FilePath}': {ex.Message}");
+                Debug.WriteLine($"[CameraGallery] Delete failed for '{filePath}': {ex.Message}");
                 return false;
             }
         }
 
-        private async Task<bool> ConfirmDeleteAsync(IReadOnlyList<CameraGalleryItemViewModel> targets)
+        private async Task<bool> ConfirmDeleteAsync(int count)
         {
-            string title = targets.Count == 1
+            string title = count == 1
                 ? LocalizationManager.Tr("CameraGalleryDeleteConfirmTitle")
-                : LocalizationManager.TrFormat("CameraGalleryDeleteConfirmTitleMultiple", targets.Count);
-            string message = targets.Count == 1
+                : LocalizationManager.TrFormat("CameraGalleryDeleteConfirmTitleMultiple", count);
+            string message = count == 1
                 ? LocalizationManager.Tr("CameraGalleryDeleteConfirmMessage")
-                : LocalizationManager.TrFormat("CameraGalleryDeleteConfirmMessageMultiple", targets.Count);
+                : LocalizationManager.TrFormat("CameraGalleryDeleteConfirmMessageMultiple", count);
 
             if (_confirmDeleteAsync != null)
             {
@@ -1002,148 +720,6 @@ namespace Fujify.ViewModels
             NotifyCommandStates();
         }
 
-        private void StartPreviewLoad(CameraGalleryItemViewModel item)
-        {
-            _previewCts?.Cancel();
-            _previewCts?.Dispose();
-            _previewCts = null;
-            DisposePreview();
-
-            if (!item.IsPhoto)
-            {
-                SetPreviewLoading(false);
-                return;
-            }
-
-            SetPreviewLoading(true);
-            var cts = new CancellationTokenSource();
-            _previewCts = cts;
-            _ = LoadPreviewAsync(item, cts);
-        }
-
-        private async Task LoadPreviewAsync(CameraGalleryItemViewModel item, CancellationTokenSource cts)
-        {
-            var ct = cts.Token;
-            try
-            {
-                Bitmap? preview = await Task.Run(() => _thumbnailService.GeneratePreview(item.FilePath, PreviewMaxDimension), ct).ConfigureAwait(false);
-                if (preview == null)
-                {
-                    return;
-                }
-
-                if (ct.IsCancellationRequested)
-                {
-                    preview.Dispose();
-                    return;
-                }
-
-                void Apply()
-                {
-                    if (ct.IsCancellationRequested || !ReferenceEquals(_previewCts, cts) || !IsDetailOpen || !ReferenceEquals(SelectedItem, item))
-                    {
-                        preview.Dispose();
-                        return;
-                    }
-
-                    DisposePreview();
-                    PreviewBitmap = preview;
-                    IsPreviewLoading = false;
-                }
-
-                if (Dispatcher.UIThread.CheckAccess())
-                {
-                    Apply();
-                }
-                else
-                {
-                    Dispatcher.UIThread.Post(Apply);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[CameraGallery] Preview failed for {item.FileName}: {ex.Message}");
-            }
-            finally
-            {
-                if (Dispatcher.UIThread.CheckAccess())
-                {
-                    if (ReferenceEquals(_previewCts, cts))
-                    {
-                        IsPreviewLoading = false;
-                    }
-                }
-                else
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (ReferenceEquals(_previewCts, cts))
-                        {
-                            IsPreviewLoading = false;
-                        }
-                    });
-                }
-            }
-        }
-
-        private void SetPreviewLoading(bool value)
-        {
-            if (Dispatcher.UIThread.CheckAccess())
-            {
-                IsPreviewLoading = value;
-            }
-            else
-            {
-                Dispatcher.UIThread.Post(() => IsPreviewLoading = value);
-            }
-        }
-
-        private void DisposePreview()
-        {
-            var previous = _preview;
-            PreviewBitmap = null;
-            previous?.Dispose();
-        }
-
-        private void OpenInEditor(CameraGalleryItemViewModel? item)
-        {
-            if (item == null || !item.IsDng || _openInEditor == null)
-            {
-                return;
-            }
-
-            CloseDetail();
-            _openInEditor(item.FilePath);
-        }
-
-        private void Share(CameraGalleryItemViewModel? item)
-        {
-            if (item == null)
-            {
-                return;
-            }
-
-            try
-            {
-                var singleHook = MobileCameraServiceRegistry.PlatformShareFileCallback;
-                if (singleHook != null)
-                {
-                    singleHook(ToShareFile(item));
-                    return;
-                }
-
-                var filesHook = MobileCameraServiceRegistry.PlatformShareFilesCallback;
-                filesHook?.Invoke(new[] { ToShareFile(item) });
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[CameraGallery] Share failed for {item.FileName}: {ex.Message}");
-            }
-        }
-
         private void ShareSelection()
         {
             var hook = MobileCameraServiceRegistry.PlatformShareFilesCallback;
@@ -1169,25 +745,68 @@ namespace Fujify.ViewModels
             }
         }
 
-        private static CameraShareFile ToShareFile(CameraGalleryItemViewModel item) =>
+        private static CameraShareFile ToShareFile(IPhotoViewerItem item) =>
             new(item.FilePath, item.MimeType, item.FileName);
 
         private void Close()
         {
             _refreshCts?.Cancel();
             ExitSelectionMode();
-            CloseDetail();
+            Viewer.Close();
             _closeRequested?.Invoke();
+        }
+
+        // ---- IPhotoViewerHost: the shared viewer asks the gallery for list, policy and dialogs. ----
+
+        IReadOnlyList<IPhotoViewerItem> IPhotoViewerHost.ViewerItems => Items;
+
+        bool IPhotoViewerHost.CanShare => CanShare;
+
+        bool IPhotoViewerHost.CanOpenInEditor(IPhotoViewerItem item) => item.IsDng && _openInEditor != null;
+
+        void IPhotoViewerHost.OpenInEditor(IPhotoViewerItem item) => _openInEditor?.Invoke(item.FilePath);
+
+        void IPhotoViewerHost.Share(IReadOnlyList<IPhotoViewerItem> items)
+        {
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var files = items.Select(ToShareFile).ToList();
+                var singleHook = MobileCameraServiceRegistry.PlatformShareFileCallback;
+                if (files.Count == 1 && singleHook != null)
+                {
+                    singleHook(files[0]);
+                    return;
+                }
+
+                MobileCameraServiceRegistry.PlatformShareFilesCallback?.Invoke(files);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[CameraGallery] Share failed: {ex.Message}");
+            }
+        }
+
+        Task<bool> IPhotoViewerHost.ConfirmDeleteAsync(int count) => ConfirmDeleteAsync(count);
+
+        bool IPhotoViewerHost.DeleteFile(string filePath) => TryDeleteFile(filePath);
+
+        Task IPhotoViewerHost.ShowDeleteFailedAsync(IReadOnlyList<string> fileNames) => NotifyDeleteFailedAsync(fileNames);
+
+        void IPhotoViewerHost.RemoveViewerItem(IPhotoViewerItem item)
+        {
+            if (item is CameraGalleryItemViewModel cameraItem)
+            {
+                RemoveGalleryItem(cameraItem);
+            }
         }
 
         private void NotifyCommandStates()
         {
-            (NextCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (PreviousCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (OpenInEditorCommand as RelayCommand<CameraGalleryItemViewModel>)?.NotifyCanExecuteChanged();
-            (ShareCommand as RelayCommand<CameraGalleryItemViewModel>)?.NotifyCanExecuteChanged();
-            (DeleteSelectedCommand as IRelayCommand)?.NotifyCanExecuteChanged();
-            (OpenInfoCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SelectAllCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SelectionShareCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SelectionDeleteCommand as IRelayCommand)?.NotifyCanExecuteChanged();

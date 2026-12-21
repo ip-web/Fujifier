@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:Fujify.ViewModels;assembly=Fujifier"
              xmlns:controls="clr-namespace:Fujify.Controls;assembly=Fujifier"
+             xmlns:loc="using:Fujify.Localization"
              x:Class="Fujify.Views.LibrarySidebarControl"
              x:DataType="vm:LibraryViewModel">
 
@@ -167,7 +168,7 @@
 
                 <ScrollViewer IsVisible="{Binding HasPhotos}" Padding="10,8"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ItemsRepeater ItemsSource="{Binding FilteredPhotos}" HorizontalAlignment="Stretch">
+                    <ItemsRepeater x:Name="DesktopLibraryItemsControl" ItemsSource="{Binding FilteredPhotos}" HorizontalAlignment="Stretch">
                         <ItemsRepeater.Layout>
                             <UniformGridLayout MinItemWidth="118" MinItemHeight="120"
                                                MinColumnSpacing="6" MinRowSpacing="6"
@@ -182,6 +183,9 @@
                                         Padding="5">
                                     <Border.ContextMenu>
                                         <ContextMenu x:DataType="vm:LibraryPhotoItem">
+                                            <MenuItem Header="{loc:Loc PhotoViewerOpen}"
+                                                      Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenViewerCommand}"
+                                                      CommandParameter="{Binding}"/>
                                             <MenuItem Header="Open in Photo Editor"
                                                       Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenItemInEditorCommand}"
                                                       CommandParameter="{Binding}"/>
@@ -294,6 +298,9 @@
                                     Cursor="Hand">
                                 <Border.ContextMenu>
                                     <ContextMenu x:DataType="vm:LibraryPhotoItem">
+                                        <MenuItem Header="{loc:Loc PhotoViewerOpen}"
+                                                  Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenViewerCommand}"
+                                                  CommandParameter="{Binding}"/>
                                         <MenuItem Header="Open in Photo Editor"
                                                   Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenItemInEditorCommand}"
                                                   CommandParameter="{Binding}"/>
@@ -360,7 +367,7 @@
                     <controls:GlassBlurBackdrop CornerRadius="30" BlurRadius="22" Saturation="1.45"
                                                 TintBrush="{DynamicResource AppGlassSheetBgBrush}"
                                                 TopRimBrush="{DynamicResource AppBorderGlassTopBrush}"/>
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" VerticalAlignment="Center" Margin="10,7">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6" VerticalAlignment="Center" Margin="10,7">
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="6,0,0,0">
                         <TextBlock Text="{Binding SelectionBadgeLabel}" IsVisible="{Binding HasSelection}"
                                    FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
@@ -373,7 +380,16 @@
                             Command="{Binding OpenSelectedInConvertCommand}"
                             Height="34" Padding="14,0" FontSize="11.5"
                             Content="{Binding OpenInConvertLabel}"/>
-                    <Button Grid.Column="2" Classes="obsidian-primary"
+                    <Button Grid.Column="2" Classes="obsidian-secondary"
+                            Command="{Binding OpenSelectedViewerCommand}"
+                            Height="34" Width="34" Padding="0"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip.Tip="{loc:Loc PhotoViewerTitle}"
+                            AutomationProperties.Name="{loc:Loc PhotoViewerTitle}">
+                        <PathIcon Width="15" Height="15"
+                                  Data="M 12 5 C 6.5 5 2.7 9.4 1.5 12 C 2.7 14.6 6.5 19 12 19 C 17.5 19 21.3 14.6 22.5 12 C 21.3 9.4 17.5 5 12 5 Z M 12 16.5 A 4.5 4.5 0 1 1 12 7.5 A 4.5 4.5 0 1 1 12 16.5 Z M 12 9.5 A 2.5 2.5 0 1 0 12 14.5 A 2.5 2.5 0 1 0 12 9.5 Z"/>
+                    </Button>
+                    <Button Grid.Column="3" Classes="obsidian-primary"
                             Command="{Binding OpenSelectedInEditorCommand}"
                             Height="34" Padding="15,0" FontSize="11.5"
                             Content="{Binding OpenInEditorLabel}"/>

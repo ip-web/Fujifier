@@ -439,6 +439,9 @@ namespace Fujify.Views
             var mobileGalleryView = this.FindControl<CameraGalleryView>("MobileCameraGalleryView");
             mobileGalleryView?.ApplyMobileSafeArea(leftInset, topInset, rightInset, bottomInset);
 
+            var libraryPhotoViewer = this.FindControl<PhotoViewerView>("LibraryPhotoViewerView");
+            libraryPhotoViewer?.ApplyMobileSafeArea(leftInset, topInset, rightInset, bottomInset);
+
             var tabletBottom = this.FindControl<Border>("TabletBottomBar");
             if (tabletBottom != null)
             {

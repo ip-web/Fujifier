@@ -766,6 +766,14 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsDesc"] = "サードパーティ製の3D .cube LUT（17/33/65グリッド）を読み込めます。読み込んだLUTはフィルムシミュレーションメニューとライブカメラ内に分けて表示されます。";
             dict["SettingsImportCubeBtn"] = ".cube LUTを読み込む...";
             dict["LanguageMachineReviewPending"] = "機械翻訳 - 人によるレビュー待ち";
+            dict["PhotoViewerOpen"] = "ビューアで開く";
+            dict["PhotoViewerTitle"] = "ビューア";
+            dict["PhotoViewerDeleteConfirmTitle"] = "写真を削除しますか？";
+            dict["PhotoViewerDeleteConfirmTitleMultiple"] = "{0} 枚の写真を削除しますか？";
+            dict["PhotoViewerDeleteConfirmMessage"] = "この写真を削除しますか？アプリ内では元に戻せません。";
+            dict["PhotoViewerDeleteConfirmMessageMultiple"] = "選択した {0} 枚の写真を削除しますか？アプリ内では元に戻せません。";
+            dict["PhotoViewerDeleteFailedTitle"] = "削除に失敗しました";
+            dict["PhotoViewerDeleteFailedMessage"] = "削除できませんでした: {0}";
             // <<< machine-translated entries (pending human review) <<<
             _translations["ja"] = dict;
         }

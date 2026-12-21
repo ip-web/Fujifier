@@ -76,6 +76,11 @@ public class OwnerUxVirtualizationTests
         XElement layout = Assert.Single(
             Assert.Single(repeater.Elements(Ns + "ItemsRepeater.Layout")).Elements(Ns + "UniformGridLayout"));
         Assert.True((double?)layout.Attribute("MinItemWidth") > 0);
+
+        // The camera gallery hosts the shared viewer control instead of its own viewer markup.
+        XElement viewer = Assert.Single(doc.Descendants(), e => e.Name.LocalName == "PhotoViewerView");
+        Assert.Equal("GalleryPhotoViewer", (string?)viewer.Attribute(XNs + "Name"));
+        Assert.Equal("{Binding Viewer}", (string?)viewer.Attribute("DataContext"));
     }
 
     [Fact]

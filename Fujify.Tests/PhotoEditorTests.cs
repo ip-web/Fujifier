@@ -2008,6 +2008,21 @@ namespace Fujify.Tests
             }
         }
 
+        private static async Task WaitForAsync(Func<bool> condition)
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                if (condition())
+                {
+                    return;
+                }
+
+                await Task.Delay(50);
+            }
+
+            Assert.True(condition(), "condition did not become true within 15 s");
+        }
+
         /// <summary>
         /// Subscribes before adding the folder so a fast scan cannot finish
         /// between AddFolderPath and the wait, then waits for IsScanning to
@@ -2604,6 +2619,13 @@ namespace Fujify.Tests
                 Assert.Equal(0, thumbs.GenerateCalls);
 
                 lib.EnsureLoaded();
+                await WaitForAsync(() => lib.FilteredPhotos.Count == 1 && !lib.IsScanning);
+
+                // Realizing a grid tile is what requests a decode; a headless catalog scan only
+                // builds the item list, so a folder of thousands of RAWs decodes nothing.
+                Assert.Equal(0, thumbs.GenerateCalls);
+
+                lib.RequestThumbnail(lib.FilteredPhotos[0]);
                 await thumbs.FirstThumbnail.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
                 Assert.Equal(1, thumbs.GenerateCalls);
