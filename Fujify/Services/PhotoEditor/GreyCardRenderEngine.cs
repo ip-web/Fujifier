@@ -1857,7 +1857,7 @@ namespace Fujify.Services.PhotoEditor
             neutral.Shadows = 0f;
             neutral.Whites = 0f;
             neutral.Blacks = 0f;
-            neutral.DynamicRange = 100;
+            neutral.DynamicRange = DynamicRangeChoice.Dr100;
             neutral.GreyCardDynamicRange = null;
             neutral.Saturation = 0f;
             neutral.Vibrance = 0f;

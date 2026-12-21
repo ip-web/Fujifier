@@ -394,7 +394,7 @@ namespace Fujify.Tests
             using var drag = CreateDragVm();
 
             drag.Vm.BeginInteractiveEdit();
-            drag.Vm.GreyCardDynamicRange = 250f;
+            drag.Vm.DynamicRange = DynamicRangeChoice.Dr400;
             bool drafted = await drag.Seam.WaitForAsync(
                 record => record.Request.IsInteractiveDraft, TimeSpan.FromSeconds(10));
 

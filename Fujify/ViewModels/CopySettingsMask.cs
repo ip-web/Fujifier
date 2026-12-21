@@ -159,6 +159,7 @@ namespace Fujify.ViewModels
                 dst.Whites = src.Whites;
                 dst.Blacks = src.Blacks;
                 dst.DynamicRange = src.DynamicRange;
+                dst.GreyCardDynamicRange = src.GreyCardDynamicRange;
             }
             if (mask.ColorEffects)
             {

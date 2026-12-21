@@ -1214,7 +1214,7 @@ namespace Fujify.ViewModels
                 camera.FilmProfile = _recipe.FilmProfile.ToString();
                 camera.CustomLutId = _recipe.CustomLutId;
                 camera.LutStrength = _recipe.LutStrength;
-                camera.DynamicRange = _recipe.DynamicRange;
+                camera.DynamicRange = (int)_recipe.DynamicRange;
                 camera.WbShiftR = _recipe.WbShiftRed;
                 camera.WbShiftB = _recipe.WbShiftBlue;
                 camera.Tint = _recipe.Tint;
@@ -1633,13 +1633,14 @@ namespace Fujify.ViewModels
 
         public int DynamicRange
         {
-            get => _recipe.DynamicRange;
+            get => (int)_recipe.DynamicRange;
             set
             {
-                int norm = value is 200 or 400 ? value : 100;
-                if (_recipe.DynamicRange != norm)
+                DynamicRangeChoice norm = DynamicRangeChoices.FromStoredValue(value);
+                if (_recipe.DynamicRange != norm || _recipe.GreyCardDynamicRange != null)
                 {
                     _recipe.DynamicRange = norm;
+                    _recipe.GreyCardDynamicRange = null;
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(IsDr100));
                     OnPropertyChanged(nameof(IsDr200));
@@ -1649,9 +1650,9 @@ namespace Fujify.ViewModels
                 }
             }
         }
-        public bool IsDr100 => DynamicRange == 100;
-        public bool IsDr200 => DynamicRange == 200;
-        public bool IsDr400 => DynamicRange == 400;
+        public bool IsDr100 => _recipe.DynamicRange == DynamicRangeChoice.Dr100;
+        public bool IsDr200 => _recipe.DynamicRange == DynamicRangeChoice.Dr200;
+        public bool IsDr400 => _recipe.DynamicRange == DynamicRangeChoice.Dr400;
 
         public float TemperatureKelvin
         {
@@ -3651,7 +3652,9 @@ namespace Fujify.ViewModels
             _recipe.SpektrafilmPaper = spektrafilmPaper;
             _recipe.SpektrafilmOptions = spektrafilmFilm == null ? null : camera.SpektrafilmOptions;
             _recipe.LutStrength = CameraSettings.NormalizeLutStrength(camera.LutStrength);
-            _recipe.DynamicRange = CameraSettings.NormalizeDynamicRange(camera.DynamicRange);
+            _recipe.DynamicRange = DynamicRangeChoices.FromStoredValue(
+                CameraSettings.NormalizeDynamicRange(camera.DynamicRange));
+            _recipe.GreyCardDynamicRange = null;
             _recipe.WbShiftRed = CameraSettings.NormalizeWbShift(camera.WbShiftR);
             _recipe.WbShiftBlue = CameraSettings.NormalizeWbShift(camera.WbShiftB);
             _recipe.Tint = CameraSettings.NormalizeTint(camera.Tint);

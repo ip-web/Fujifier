@@ -416,7 +416,7 @@ namespace Fujify.Tests
                 Shadows = 14f,
                 Whites = 15f,
                 Blacks = -16f,
-                DynamicRange = 200,
+                DynamicRange = DynamicRangeChoice.Dr200,
                 Saturation = 17f,
                 Vibrance = -18f,
                 ColorChrome = EffectStrength.Strong,

@@ -1252,22 +1252,22 @@ namespace Fujify.Services.PhotoEditor
             string lower = valueText.Trim().ToLowerInvariant();
             if (lower.Contains("400"))
             {
-                result.Parameters.DynamicRange = 400;
+                result.Parameters.DynamicRange = DynamicRangeChoice.Dr400;
                 result.MatchedFields.Add(new FujifilmRecipeParseField(RecipeFieldKey.DynamicRange, "Dynamic Range", "DR400", keyWasFuzzy, rawLine));
             }
             else if (lower.Contains("200"))
             {
-                result.Parameters.DynamicRange = 200;
+                result.Parameters.DynamicRange = DynamicRangeChoice.Dr200;
                 result.MatchedFields.Add(new FujifilmRecipeParseField(RecipeFieldKey.DynamicRange, "Dynamic Range", "DR200", keyWasFuzzy, rawLine));
             }
             else if (lower.Contains("100") || lower == "off")
             {
-                result.Parameters.DynamicRange = 100;
+                result.Parameters.DynamicRange = DynamicRangeChoice.Dr100;
                 result.MatchedFields.Add(new FujifilmRecipeParseField(RecipeFieldKey.DynamicRange, "Dynamic Range", "DR100", keyWasFuzzy, rawLine));
             }
             else if (lower.Contains("auto"))
             {
-                result.Parameters.DynamicRange = 200;
+                result.Parameters.DynamicRange = DynamicRangeChoice.Dr200;
                 result.Warnings.Add("Dynamic Range Auto mapped to DR200.");
                 result.MatchedFields.Add(new FujifilmRecipeParseField(RecipeFieldKey.DynamicRange, "Dynamic Range", "DR200 (Auto)", keyWasFuzzy, rawLine));
             }
@@ -1283,7 +1283,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 if (valueText.Contains("auto", StringComparison.OrdinalIgnoreCase))
                 {
-                    result.Parameters.DynamicRange = 200;
+                    result.Parameters.DynamicRange = DynamicRangeChoice.Dr200;
                     result.MatchedFields.Add(new FujifilmRecipeParseField(RecipeFieldKey.DRangePriority, "D Range Priority", "Auto -> DR200", keyWasFuzzy, rawLine));
                     return;
                 }
@@ -1293,15 +1293,15 @@ namespace Fujify.Services.PhotoEditor
 
             result.Parameters.DynamicRange = strength switch
             {
-                EffectStrength.Strong => 400,
-                EffectStrength.Weak => 200,
-                _ => 100
+                EffectStrength.Strong => DynamicRangeChoice.Dr400,
+                EffectStrength.Weak => DynamicRangeChoice.Dr200,
+                _ => DynamicRangeChoice.Dr100
             };
-            result.Warnings.Add($"D Range Priority ({strength}) mapped to DR{result.Parameters.DynamicRange}.");
+            result.Warnings.Add($"D Range Priority ({strength}) mapped to DR{(int)result.Parameters.DynamicRange}.");
             result.MatchedFields.Add(new FujifilmRecipeParseField(
                 RecipeFieldKey.DRangePriority,
                 "D Range Priority",
-                $"{strength} -> DR{result.Parameters.DynamicRange}",
+                $"{strength} -> DR{(int)result.Parameters.DynamicRange}",
                 keyWasFuzzy || fuzzy,
                 rawLine));
         }

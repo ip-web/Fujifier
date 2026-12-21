@@ -618,7 +618,7 @@ namespace Fujify.Tests
             FilmProfile = FilmProfileId.Neutral,
             WhiteBalance = WhiteBalancePreset.AsShot,
             TemperatureKelvin = 5500f,
-            DynamicRange = 100,
+            DynamicRange = DynamicRangeChoice.Dr100,
             LutStrength = 100f
         };
 

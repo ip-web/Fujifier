@@ -231,12 +231,12 @@ namespace Fujify.Services.PhotoEditor
                     e.Blacks = 0f;
                 }),
             new(EditControlGroup.DynamicRange, "Dynamic range",
-                "Dynamic range maps to GreyCard's continuous scene-linear highlight shoulder; Fujify keeps DR100/200/400.",
+                "Dynamic range maps to GreyCard's scene-linear highlight shoulder at DR200/DR400; DR100 is off.",
                 ["DynamicRange", "GreyCardDynamicRange"],
-                e => e.DynamicRange != 100 || e.GreyCardDynamicRange != null,
+                e => e.DynamicRange != DynamicRangeChoice.Dr100 || e.GreyCardDynamicRange != null,
                 e =>
                 {
-                    e.DynamicRange = 100;
+                    e.DynamicRange = DynamicRangeChoice.Dr100;
                     e.GreyCardDynamicRange = null;
                 }),
             new(EditControlGroup.ColorGlobal, "Color",
