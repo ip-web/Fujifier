@@ -53,8 +53,7 @@ $artifactNames = @(
     "greycard-ffi-osx-x64",
     "greycard-ffi-osx-universal",
     "greycard-ffi-ios-arm64",
-    "greycard-ffi-iossim-universal",
-    "greycard-ffi-ios-xcframework"
+    "greycard-ffi-iossim-universal"
 )
 foreach ($name in $artifactNames) {
     gh run download $RunId -n $name -D (Join-Path $temp $name)
@@ -100,20 +99,6 @@ foreach ($entry in $placements) {
     $arguments += $destination
     & $python @arguments
     if ($LASTEXITCODE -ne 0) { throw "Verification failed: $($entry.Destination)." }
-}
-
-$frameworkSource = Join-Path $temp "greycard-ffi-ios-xcframework/GreyCardFFI.xcframework"
-if (Test-Path $frameworkSource) {
-    $frameworkTarget = Join-Path $root "Fujify.iOS/Frameworks/GreyCardFFI.xcframework"
-    if (Test-Path $frameworkTarget) { Remove-Item -Recurse -Force $frameworkTarget }
-    Copy-Item -Recurse $frameworkSource $frameworkTarget
-    Write-Host "placed Fujify.iOS/Frameworks/GreyCardFFI.xcframework"
-    Get-ChildItem -Recurse -Filter *.a $frameworkTarget | ForEach-Object {
-        & $python (Join-Path $root "scripts/ci/verify-greycard-library.py") $_.FullName
-        if ($LASTEXITCODE -ne 0) { throw "Verification failed: $($_.FullName)." }
-    }
-} else {
-    Write-Warning "greycard-ffi-ios-xcframework was not published by run $RunId."
 }
 
 $dirty = git -C $root status --short -- Fujify/libs Fujify.iOS/Frameworks

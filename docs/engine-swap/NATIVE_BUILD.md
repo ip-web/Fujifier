@@ -107,7 +107,6 @@ natively on the arm64 runner, not cross-compiled.
 | macOS universal | lipo of the two | `libgreycard_ffi.dylib`, `.a` | `apple` |
 | iOS device | `aarch64-apple-ios` | `libgreycard_ffi.a` | `apple` |
 | iOS simulator | `aarch64-apple-ios-sim`, `x86_64-apple-ios` | `libgreycard_ffi.a` (universal) | `apple` |
-| iOS xcframework | device + simulator archives | `GreyCardFFI.xcframework` | `apple` |
 
 Each job builds with `RUSTFLAGS=-D warnings` for `greycard_ffi` (vendored
 dependencies keep cargo's cap-lints allow), runs the native
@@ -156,10 +155,9 @@ pwsh scripts/fetch-greycard-ci-artifacts.ps1 -RunId 123456789
 ```
 
 It places `win-*`, `linux-x64`, `osx-*` under `Fujify/libs/<RID>/`, the
-iOS archives and dylibs under `Fujify.iOS/Frameworks/`, the simulator
-archives as `libgreycard_ffi_sim.a`, and the xcframework as
-`GreyCardFFI.xcframework/`, verifying each with the same script and
-failing if anything it wrote is not git-ignored.
+iOS archives and dylibs under `Fujify.iOS/Frameworks/`, and the simulator
+archives as `libgreycard_ffi_sim.a`, verifying each with the same script
+and failing if anything it wrote is not git-ignored.
 
 ### iOS static linking
 
@@ -243,7 +241,7 @@ CI builds every slice on macOS runners and uploads them as artifacts
 
 - `greycard-ffi-platforms.yml` `apple`: device `aarch64-apple-ios` ->
   `ios-arm64`, simulator `aarch64-apple-ios-sim` + `x86_64-apple-ios`
-  lipo'd into `iossim-universal`, plus a `GreyCardFFI.xcframework`.
+  lipo'd into `iossim-universal`.
 - `multiplatform.yml` `greycard-apple`: the same device and simulator
   archives (the device one feeds the IPA job; the simulator one is uploaded
   for the simulator head), verified with the same

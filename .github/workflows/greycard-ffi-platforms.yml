@@ -191,16 +191,6 @@ jobs:
           lipo -create stage/iossim-arm64/libgreycard_ffi.dylib stage/iossim-x64/libgreycard_ffi.dylib \
             -output stage/iossim-universal/libgreycard_ffi.dylib
 
-      - name: Create GreyCardFFI.xcframework
-        run: |
-          mkdir -p stage/ios-xcframework
-          xcodebuild -create-xcframework \
-            -library stage/ios-arm64/libgreycard_ffi.a \
-            -library stage/iossim-universal/libgreycard_ffi.a \
-            -output stage/ios-xcframework/GreyCardFFI.xcframework
-          ditto -c -k --keepParent stage/ios-xcframework/GreyCardFFI.xcframework \
-            stage/ios-xcframework/GreyCardFFI.xcframework.zip
-
       - name: Native smoke tests
         run: |
           cargo test --manifest-path native/greycard_ffi/Cargo.toml \
@@ -249,13 +239,6 @@ jobs:
         with:
           name: greycard-ffi-iossim-universal
           path: stage/iossim-universal/
-          retention-days: 14
-
-      - name: Upload iOS xcframework artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: greycard-ffi-ios-xcframework
-          path: stage/ios-xcframework/
           retention-days: 14
 
   windows:

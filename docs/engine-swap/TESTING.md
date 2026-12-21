@@ -3030,7 +3030,6 @@ Cargo slices (all built on the macOS runners; nothing is committed):
 | macOS universal | `lipo` of the two | `greycard-ffi-osx-universal` |
 | iOS device | `aarch64-apple-ios` | `greycard-ffi-ios-arm64` |
 | iOS simulator | `aarch64-apple-ios-sim` + `x86_64-apple-ios`, lipo'd | `greycard-ffi-iossim-universal` |
-| iOS xcframework | device + simulator archives | `greycard-ffi-ios-xcframework` |
 
 Build one slice locally (install the Rust target first with
 `rustup target add <triple>`):
@@ -3046,7 +3045,7 @@ is absent, so an Apple build cannot silently compile without its GPU backend.
 The script stages `libgreycard_ffi.dylib`/`.a` under `stage/<rid>/`; it never
 copies into the app.
 
-CI: the `apple` job of `greycard-ffi-platforms.yml` produces all six artifacts
+CI: the `apple` job of `greycard-ffi-platforms.yml` produces all five artifacts
 above (14-day retention); the `greycard-apple` job of `multiplatform.yml`
 produces the macOS arm64/x64, iOS device and iOS simulator archives (7-day
 retention).
@@ -3054,8 +3053,7 @@ retention).
 `scripts/fetch-greycard-ci-artifacts.ps1` downloads the latest successful run
 and places the macOS dylibs in `Fujify/libs/osx-<arch>/` (and
 `osx-universal/`) and the iOS archives in `Fujify.iOS/Frameworks/` as
-`libgreycard_ffi.a` (device) and `libgreycard_ffi_sim.a` (simulator); the
-xcframework goes to `Fujify.iOS/Frameworks/GreyCardFFI.xcframework`. Every
+`libgreycard_ffi.a` (device) and `libgreycard_ffi_sim.a` (simulator). Every
 placed file is verified with `scripts/ci/verify-greycard-library.py`, and the
 script fails if anything it wrote is not git-ignored.
 
