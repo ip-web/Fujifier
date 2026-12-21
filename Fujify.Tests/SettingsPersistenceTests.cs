@@ -656,6 +656,61 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PreferencesViewModel_MobileContextWrite_ReadsBackOnAFreshDesktopInstance()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_crossread_mobile_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                // Mobile panel: open a section through its row command, stage edits, then Save.
+                var mobile = new PreferencesViewModel(new SettingsService(settingsFile));
+                mobile.OpenSectionCommand.Execute(
+                    mobile.SettingsSections.Single(section => section.Tab == PreferencesTab.FileHandling));
+                Assert.True(mobile.IsSectionDetailOpen);
+                mobile.Suffix = "-from-mobile";
+                mobile.SubfolderSuffix = "-from-mobile-sub";
+                mobile.SaveCommand.Execute(null);
+
+                // Desktop window: a fresh instance over the same file starts on the list
+                // and reads the same values back.
+                var desktop = new PreferencesViewModel(new SettingsService(settingsFile));
+                Assert.True(desktop.IsSectionListVisible);
+                Assert.Equal("-from-mobile", desktop.Suffix);
+                Assert.Equal("-from-mobile-sub", desktop.SubfolderSuffix);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void PreferencesViewModel_DesktopContextWrite_ReadsBackOnAFreshMobileInstance()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_crossread_desktop_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                // Desktop window: the sidebar selects a tab, a slider value is staged,
+                // then the window is closed (Close persists, it does not revert).
+                var desktop = new PreferencesViewModel(new SettingsService(settingsFile));
+                desktop.SelectTab(PreferencesTab.Editor);
+                desktop.EditorExportQuality = 87;
+                desktop.CloseCommand.Execute(null);
+
+                // Mobile panel: the next open over the same file loads the closed value.
+                var mobile = new PreferencesViewModel(new SettingsService(settingsFile));
+                Assert.Equal(87, mobile.EditorExportQuality);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void SettingsService_Load_UnknownEnumValue_KeepsOtherSettingsAndFallsBackToDefault()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"settings_tolerant_enum_{Guid.NewGuid():N}");
