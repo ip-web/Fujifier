@@ -3135,6 +3135,7 @@ either clear that or record the new failure.
   line `... from os-proc-available`, drag sliders, pinch around a detail, lift
   one finger and pan without a jump, and open a 60 MP RAW without a memory
   kill.
+
 ## Apple gestures (macOS trackpad, iOS touch)
 
 Avalonia reports the two-finger gesture differently per platform, so the
