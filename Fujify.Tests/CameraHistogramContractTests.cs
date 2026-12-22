@@ -798,8 +798,7 @@ namespace Fujify.Tests
 
             // The editor has none either - the camera matched its surface instead
             // of inventing one.
-            string editorText = File.ReadAllText(
-                Path.Combine(AppContext.BaseDirectory, "TestContent", "PhotoEditorView.axaml"));
+            string editorText = EditorXamlSources.ReadAllMarkup();
             Assert.DoesNotContain("Clipping", editorText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("Zebra", editorText, StringComparison.OrdinalIgnoreCase);
 

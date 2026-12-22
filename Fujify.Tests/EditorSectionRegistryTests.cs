@@ -246,9 +246,7 @@ namespace Fujify.Tests
 
         private static XDocument LoadEditorAxaml()
         {
-            string path = Path.Combine(AppContext.BaseDirectory, "TestContent", "PhotoEditorView.axaml");
-            Assert.True(File.Exists(path), "TestContent/PhotoEditorView.axaml is missing from the test output.");
-            return XDocument.Load(path);
+            return EditorXamlSources.LoadMerged();
         }
 
         internal static PhotoEditorViewModel NewEditor() =>

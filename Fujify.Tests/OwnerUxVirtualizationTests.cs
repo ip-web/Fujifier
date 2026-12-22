@@ -66,7 +66,7 @@ public class OwnerUxVirtualizationTests
     [Fact]
     public void EditorSurveyAndFilmstrip_AreVirtualizingItemsRepeaters()
     {
-        XDocument doc = LoadTestContent("PhotoEditorView.axaml");
+        XDocument doc = EditorXamlSources.LoadMerged();
 
         Assert.Equal(2, doc.Descendants(Ns + "ItemsRepeater").Count());
         Assert.DoesNotContain(doc.Descendants(Ns + "ItemsControl"),

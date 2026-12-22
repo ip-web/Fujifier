@@ -639,7 +639,7 @@ namespace Fujify.Tests
         [Fact]
         public void EditorXaml_ShouldExposeOnlyTheSegmentedDynamicRangeControl()
         {
-            XDocument doc = LoadTestContent("PhotoEditorView.axaml");
+            XDocument doc = EditorXamlSources.LoadMerged();
             var buttons = doc.Descendants()
                 .Where(e => (string?)e.Attribute("Command") ==
                             "{Binding SetDynamicRangeCommand}")
@@ -663,10 +663,8 @@ namespace Fujify.Tests
             }
 
             // The continuous slider binding is gone from the view entirely.
-            string path = Path.Combine(
-                AppContext.BaseDirectory, "TestContent", "PhotoEditorView.axaml");
             Assert.DoesNotContain(
-                "GreyCardDynamicRange", File.ReadAllText(path), StringComparison.Ordinal);
+                "GreyCardDynamicRange", EditorXamlSources.ReadAllMarkup(), StringComparison.Ordinal);
         }
 
         // ---------------------------------------------------------------
@@ -678,13 +676,6 @@ namespace Fujify.Tests
             RawEditParameters? edit = JsonSerializer.Deserialize<RawEditParameters>(json);
             Assert.NotNull(edit);
             return edit!;
-        }
-
-        private static XDocument LoadTestContent(string fileName)
-        {
-            string path = Path.Combine(AppContext.BaseDirectory, "TestContent", fileName);
-            Assert.True(File.Exists(path), $"TestContent/{fileName} is missing from the test output.");
-            return XDocument.Load(path);
         }
     }
 }

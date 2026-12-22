@@ -645,6 +645,7 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
     [Theory]
     [InlineData("MainView.axaml")]
     [InlineData("PhotoEditorView.axaml")]
+    [InlineData("PhotoEditorInspectorPanel.axaml")]
     [InlineData("PreferencesWindow.axaml")]
     [InlineData("QuickProcessWindow.axaml")]
     [InlineData("PhotoCameraView.axaml")]

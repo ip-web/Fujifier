@@ -24,6 +24,10 @@
       <Link>TestContent\PhotoEditorView.axaml</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\Fujify\Views\PhotoEditorInspectorPanel.axaml">
+      <Link>TestContent\PhotoEditorInspectorPanel.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="..\Fujify\Views\LibrarySidebarControl.axaml">
       <Link>TestContent\LibrarySidebarControl.axaml</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

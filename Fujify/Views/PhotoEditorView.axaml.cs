@@ -189,7 +189,7 @@ namespace Fujify.Views
         public PhotoEditorView()
         {
             InitializeComponent();
-            var toneCurve = this.FindControl<ToneCurveControl>("EditorToneCurve");
+            var toneCurve = this.FindControl<PhotoEditorInspectorPanel>("InspectorPanel")?.EditorToneCurve;
             if (toneCurve != null)
             {
                 toneCurve.CurveChanged += pts => _boundVm?.UpdateActiveCurvePoints(pts);

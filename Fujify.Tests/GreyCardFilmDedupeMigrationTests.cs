@@ -202,10 +202,7 @@ namespace Fujify.Tests
         [Fact]
         public void Inspector_ShouldHideRetiredSlidersAndKeepFilmEffectsControls()
         {
-            string path = Path.Combine(
-                AppContext.BaseDirectory, "TestContent", "PhotoEditorView.axaml");
-            Assert.True(File.Exists(path), "TestContent/PhotoEditorView.axaml is missing from the test output.");
-            XDocument doc = XDocument.Load(path);
+            XDocument doc = EditorXamlSources.LoadMerged();
             XNamespace ns = "https://github.com/avaloniaui";
 
             List<string> sliderBindings = doc.Descendants(ns + "Slider")
