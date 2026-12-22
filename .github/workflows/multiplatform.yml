@@ -997,7 +997,20 @@ jobs:
           # made it into the app binary before stripping the archives.
           APP_BINARY="$APP_PATH/Fujify.iOS"
           test -x "$APP_BINARY"
-          nm -gU "$APP_BINARY" | grep -q "_gc_abi_version"
+          # Every gc_* function is resolved by dlsym, so none is referenced
+          # from IL. Check that every ReferenceNativeSymbol export made it
+          # into the final binary, not just that the build succeeded.
+          grep -o '<ReferenceNativeSymbol Include="_gc_[a-z0-9_]*"' \
+            Fujify.iOS/Fujify.iOS.csproj \
+            | sed 's/.*Include="//;s/"$//' | sort -u > expected-gc-exports.txt
+          nm -gU "$APP_BINARY" | awk '{print $NF}' | sort -u > app-exports.txt
+          comm -23 expected-gc-exports.txt app-exports.txt > missing-gc-exports.txt
+          if [ -s missing-gc-exports.txt ]; then
+            echo "GreyCard exports missing from $APP_BINARY:"
+            cat missing-gc-exports.txt
+            exit 1
+          fi
+          echo "Verified $(wc -l < expected-gc-exports.txt | tr -d ' ') GreyCard exports in $APP_BINARY"
           # Ensure static archives (.a) are removed from the .app bundle to prevent codesign / Sideloadly failures
           find "$APP_PATH" -name "*.a" -delete
           # Bundle native dynamic libraries into .app bundle root and Frameworks

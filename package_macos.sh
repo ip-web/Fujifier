@@ -162,9 +162,11 @@ for RID in osx-arm64 osx-x64; do
     fi
 done
 
-# Sign every nested Mach-O binary first, then the bundle itself. --deep is
-# deliberately avoided: it signs in the wrong order and hides missing nested
-# signatures.
+# Sign every nested code file first, then the main executable and the bundle.
+# --deep is deliberately avoided: it signs in the wrong order and hides
+# missing nested signatures. A .NET app keeps its managed assemblies beside
+# the apphost in Contents/MacOS, and the bundle signer requires every one of
+# those files to carry a signature (not only the Mach-O binaries).
 sign_nested_code() {
     local APP_DIR="$1"
     local IDENTITY="$2"
@@ -173,15 +175,15 @@ sign_nested_code() {
     local BINARY
     local FILE_TYPE
     while IFS= read -r -d '' BINARY; do
+        if [ "$BINARY" = "$MAIN_EXECUTABLE" ]; then
+            continue
+        fi
         FILE_TYPE="$(file -b "$BINARY")"
-        if [[ "$FILE_TYPE" == *Mach-O* ]]; then
-            if [ "$BINARY" = "$MAIN_EXECUTABLE" ]; then
-                codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_FILE" --sign "$IDENTITY" "$BINARY"
-                continue
-            fi
+        if [[ "$BINARY" == "$APP_DIR/Contents/MacOS/"* ]] || [[ "$FILE_TYPE" == *Mach-O* ]]; then
             codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BINARY"
         fi
     done < <(find "$APP_DIR/Contents" -type f -print0)
+    codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_FILE" --sign "$IDENTITY" "$MAIN_EXECUTABLE"
 }
 
 sign_and_notarize() {
@@ -244,15 +246,21 @@ sign_and_notarize() {
 
 sign_adhoc() {
     local APP_DIR="$1"
+    local MAIN_EXECUTABLE="$APP_DIR/Contents/MacOS/Fujifier"
     local BINARY
     local FILE_TYPE
     while IFS= read -r -d '' BINARY; do
+        if [ "$BINARY" = "$MAIN_EXECUTABLE" ]; then
+            continue
+        fi
         FILE_TYPE="$(file -b "$BINARY")"
-        if [[ "$FILE_TYPE" == *Mach-O* ]]; then
+        if [[ "$BINARY" == "$APP_DIR/Contents/MacOS/"* ]] || [[ "$FILE_TYPE" == *Mach-O* ]]; then
             codesign --force --sign - "$BINARY"
         fi
     done < <(find "$APP_DIR/Contents" -type f -print0)
+    codesign --force --sign - "$MAIN_EXECUTABLE"
     codesign --force --sign - "$APP_DIR"
+    codesign --verify --strict --verbose=2 "$APP_DIR"
 }
 
 # 3. Helper function to create .app bundle
@@ -421,6 +429,10 @@ EOF
     chmod +x "$APP_DIR/Contents/MacOS/exiftool" || true
     chmod +x "$APP_DIR/Contents/Frameworks/"*.dylib || true
     chmod -R u+w,a+rx "$APP_DIR/Contents/MacOS" || true
+
+    # Sync folders and browsers can attach Finder metadata that codesign
+    # rejects. Clear it on the unfinished bundle only.
+    xattr -cr "$APP_DIR"
 
     # Sign before archiving: Developer ID + notarization when credentials are
     # configured, otherwise ad-hoc for local use only (archive named -adhoc).
