@@ -9,17 +9,29 @@
     <ApplicationVersion>$(AndroidVersionCode)</ApplicationVersion>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- .NET 11 arm64 ReadyToRun bug (dotnet/runtime#137346): a method larger than 1 MB loads its
-         own read-only constants from the wrong bytes. PhotoEditorView.XamlIlPopulate is that large,
-         so R2R crashes the arm64 app at startup ("not a valid value for 'Width'"). Keep R2R off
-         on Android until the fixed runtime is available; CoreCLR JIT runs the same code correctly. -->
-    <PublishReadyToRun>false</PublishReadyToRun>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <AndroidUseFastDeployment>false</AndroidUseFastDeployment>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <NoWarn>$(NoWarn);NU1608</NoWarn>
+  </PropertyGroup>
+
+  <!-- Composite ReadyToRun is the single biggest cold-start lever on Android: the SDK defaults it on
+       for CoreCLR Release, and crossgen'ing Avalonia/Skia/BCL/Fujifier removes most of the JIT that
+       otherwise runs inside Activity creation. Measured on a Galaxy Z Fold6 / Android 17, cold start
+       (fork -> first layout) went 5.67 s -> 2.45 s, -57%.
+
+       .NET 11 arm64 ReadyToRun mis-loads read-only constants in methods that grow past ~1 MB once
+       compiled (dotnet/runtime#137346), which crashed startup with "not a valid value for 'Width'"
+       while Fujifier.dll carried a 343 KB XAML populate method for PhotoEditorView. That markup is
+       now split into PhotoEditorInspectorPanel (see the sizes below), so every populate method in this
+       assembly stays under the limit and the whole assembly can be crossgen'd. Keep it that way:
+       !XamlIlPopulate for PhotoEditorView 132 KB, PhotoEditorInspectorPanel 216 KB, MainView 223 KB.
+       A new view that pushes one of these past ~300 KB will reproduce #137346 at startup on arm64. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

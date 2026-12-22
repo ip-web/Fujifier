@@ -16,7 +16,9 @@ public partial class App : Application
 {
     public override void Initialize()
     {
+        StartupTrace.Mark("app:initialize:begin");
         AvaloniaXamlLoader.Load(this);
+        StartupTrace.Mark("app:initialize:end");
     }
 
     public static readonly Avalonia.Media.Color FallbackAccentPurple = Avalonia.Media.Color.Parse("#C4B5FD");
@@ -354,6 +356,7 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        StartupTrace.Mark("app:framework-init:begin");
         var settingsService = new Services.SettingsService();
         Services.SettingsService.Shared = settingsService;
         ViewportDiagnostics.Initialize(settingsService.Settings);
@@ -802,12 +805,35 @@ public partial class App : Application
         else if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
         {
             var dialogService = new Services.DialogService(settingsService, licenseService);
+            StartupTrace.Mark("app:vm-ctor:begin");
             var vm = new MainViewModel(dialogService: dialogService, settingsService: settingsService, licenseService: licenseService);
+            StartupTrace.Mark("app:vm-ctor:end");
             var mainView = new MainView
             {
                 DataContext = vm,
             };
             singleView.MainView = mainView;
+            StartupTrace.Mark("app:mainview-set");
+
+            // First layout is the closest managed signal to the frame the OS
+            // counts as "Displayed", so it anchors the render half of startup.
+            bool firstLayoutMarked = false;
+            void MarkFirstLayout(object? sender, System.EventArgs e)
+            {
+                if (firstLayoutMarked)
+                {
+                    return;
+                }
+
+                firstLayoutMarked = true;
+                StartupTrace.Mark("ui:first-layout");
+                mainView.LayoutUpdated -= MarkFirstLayout;
+            }
+
+            mainView.LayoutUpdated += MarkFirstLayout;
+            Avalonia.Threading.Dispatcher.UIThread.Post(
+                () => StartupTrace.Mark("ui:render-turn"),
+                Avalonia.Threading.DispatcherPriority.Render);
 
             // Free Tier Launch Delay Modal for mobile
             System.Threading.Tasks.Task? freeTierDelayTask = null;
@@ -853,6 +879,7 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+        StartupTrace.Mark("app:framework-init:end");
     }
 
     private static void SyncContextMenuIntegration(Services.ISettingsService settingsService, Services.ILicenseService licenseService)

@@ -68,18 +68,22 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+        Fujify.Diagnostics.StartupTrace.Mark("activity:oncreate:begin");
         Instance = this;
         Fujify.Controls.CameraViewfinderPlatformBridge.Factory = new AndroidCameraViewfinderFactory();
         WirePlatformStorageAndCameraBridges();
         ApplyEdgeToEdgeWindow();
         AdManager.Instance.PreInitialize(this);
+        Fujify.Diagnostics.StartupTrace.Mark("activity:pre-base:done");
         base.OnCreate(savedInstanceState);
+        Fujify.Diagnostics.StartupTrace.Mark("activity:after-base:done");
         ApplyEdgeToEdgeWindow();
         Window?.DecorView?.Post(() => ApplyEdgeToEdgeWindow());
         Window?.SetSoftInputMode(SoftInput.AdjustResize | SoftInput.StateHidden);
         EnableHighRefreshRate();
         RequestRuntimeStoragePermissions();
         MainViewModel.Instance?.Library.RefreshCatalogFolders();
+        Fujify.Diagnostics.StartupTrace.Mark("activity:catalog-refresh:done");
 
         Fujify.Services.DeviceIdentityService.PlatformDeviceNameProvider = () =>
         {

@@ -13,6 +13,9 @@ public class MainApplication : AvaloniaAndroidApplication<App>
     public MainApplication(IntPtr javaReference, JniHandleOwnership transfer)
         : base(javaReference, transfer)
     {
+        Fujify.Diagnostics.StartupTrace.SetSink(
+            line => global::Android.Util.Log.Info("FujifierStartup", line));
+        Fujify.Diagnostics.StartupTrace.Mark("process:application-ctor");
     }
 
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
@@ -27,12 +30,15 @@ public class MainApplication : AvaloniaAndroidApplication<App>
 
     public override void OnCreate()
     {
+        Fujify.Diagnostics.StartupTrace.Mark("process:application-oncreate:begin");
+
         if (Fujify.Services.NativeSelfTest.IsRequested())
         {
             Environment.Exit(Fujify.Services.NativeSelfTest.Run(Console.Out));
         }
 
         base.OnCreate();
+        Fujify.Diagnostics.StartupTrace.Mark("process:application-oncreate:end");
 
         try
         {
@@ -45,6 +51,8 @@ public class MainApplication : AvaloniaAndroidApplication<App>
         {
             global::Android.Util.Log.Debug("FujifierGreyCard", $"[Fujify] engine probe failed: {ex.Message}");
         }
+
+        Fujify.Diagnostics.StartupTrace.Mark("process:application-engine-probe:done");
     }
 }
 
