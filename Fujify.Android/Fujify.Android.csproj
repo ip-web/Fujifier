@@ -28,7 +28,8 @@
        now split into PhotoEditorInspectorPanel (see the sizes below), so every populate method in this
        assembly stays under the limit and the whole assembly can be crossgen'd. Keep it that way:
        !XamlIlPopulate for PhotoEditorView 132 KB, PhotoEditorInspectorPanel 216 KB, MainView 223 KB.
-       A new view that pushes one of these past ~300 KB will reproduce #137346 at startup on arm64. -->
+       A new view that pushes one of these past ~300 KB will reproduce #137346 at startup on arm64.
+       Measure before shipping markup changes: pwsh scripts/measure-xaml-il.ps1. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <PublishReadyToRun>true</PublishReadyToRun>
     <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
