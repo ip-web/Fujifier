@@ -409,6 +409,25 @@ fn viewport_limits(adapter: &gpu::Adapter) -> gpu::Limits {
     limits
 }
 
+/// Whether a driver can compile the viewport shaders at all.
+///
+/// Android's Adreno LLVM shader compiler (`libllvm-qgl.so`) cannot take
+/// the viewport module: the Adreno 730 refuses it (`Validation Error`),
+/// and the Adreno 830 (Galaxy Z Fold6, Android 17) kills the process with
+/// a SIGSEGV inside `vkCreateGraphicsPipelines`, for the combined single
+/// pass (`fs_main`) as well as for the split module alone (`fs_develop`).
+/// wgpu's error scopes turn a refusal into an `Err`; nothing catches the
+/// crash. On Android an Adreno adapter is therefore never offered the GPU
+/// viewport, and the plan answers CPU — the CPU finish draws the preview.
+fn driver_can_compile_viewport(name: &str) -> bool {
+    !(cfg!(target_os = "android") && name.contains("Adreno"))
+}
+
+/// The reason reported when [`driver_can_compile_viewport`] is false.
+const VIEWPORT_UNAVAILABLE_REASON: &str =
+    "the GPU viewport is unavailable on Android with an Adreno driver: its shader \
+     compiler crashes in vkCreateGraphicsPipelines (libllvm-qgl); the CPU finish draws the preview";
+
 /// Initialize an adapter and the renderer's pipelines without drawing:
 /// what the path choice and the C# host read before anything is
 /// allocated for a picture.
@@ -425,6 +444,29 @@ fn probe(force_fallback: bool) -> Result<Probe, String> {
         format_features(&adapter, gpu::TextureFormat::Rgba32Float);
     let (f16_filterable, f16_renderable) =
         format_features(&adapter, gpu::TextureFormat::Rgba16Float);
+    if !driver_can_compile_viewport(&info.name) {
+        // Do not ask the driver to compile anything: the call would take
+        // the process down with it (see `driver_can_compile_viewport`).
+        let limits = adapter.limits();
+        return Ok(Probe {
+            name: info.name,
+            backend: backend_code(info.backend),
+            adapter_type: adapter_type_code(info.device_type),
+            max_texture_2d: limits.max_texture_dimension_2d,
+            max_texture_3d: limits.max_texture_dimension_3d,
+            max_buffer_size: limits.max_buffer_size,
+            max_bind_group_bindings: limits.max_bindings_per_bind_group,
+            max_storage_buffers: limits.max_storage_buffers_per_shader_stage,
+            max_uniform_binding: limits.max_uniform_buffer_binding_size,
+            float32_filterable: f32_filterable,
+            float32_renderable: f32_renderable,
+            float16_renderable: f16_renderable,
+            float16_filterable: f16_filterable,
+            shader_compiled: false,
+            shader_error: VIEWPORT_UNAVAILABLE_REASON.to_string(),
+        });
+    }
+
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("fujify viewport probe"),
         required_limits: viewport_limits(&adapter),
@@ -718,9 +760,12 @@ pub unsafe extern "C" fn gc_viewport_capability(
                 );
                 write_name(&mut caps.adapter_name, &name);
                 write_name(&mut caps.backend, &backend);
-                match renderer_of(&device, &queue) {
-                    Ok(_) => caps.shader_compiled = 1,
-                    Err(single) => {
+                match driver_can_compile_viewport(&name).then(|| renderer_of(&device, &queue)) {
+                    None => unsafe {
+                        set_error(error, error_len, VIEWPORT_UNAVAILABLE_REASON)
+                    },
+                    Some(Ok(_)) => caps.shader_compiled = 1,
+                    Some(Err(single)) => {
                         // A compiler that refuses the single-pass stage
                         // (Adreno 730's does) still builds the two
                         // passes: try them on a fresh device, since the
@@ -785,13 +830,17 @@ pub unsafe extern "C" fn gc_viewport_create(
             return GC_ERR_INVALID_ARGUMENT;
         }
         let _ = engine;
-        let (device, queue, _name, _backend) = match device_of(false) {
+        let (device, queue, name, _backend) = match device_of(false) {
             Ok(d) => d,
             Err(e) => {
                 unsafe { set_error(error, error_len, &e) };
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
         };
+        if !driver_can_compile_viewport(&name) {
+            unsafe { set_error(error, error_len, VIEWPORT_UNAVAILABLE_REASON) };
+            return GC_ERR_VIEWPORT_UNAVAILABLE;
+        }
         // The single pass where the driver links it; otherwise the two
         // passes alone, on a fresh device (a refused pipeline takes its
         // device with it).
@@ -1987,6 +2036,15 @@ mod status_tests {
         }
         assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_DISCRETE), None);
         assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_CPU), None);
+    }
+
+    #[test]
+    fn adreno_android_is_not_offered_the_gpu_viewport() {
+        assert_eq!(
+            driver_can_compile_viewport("Adreno (TM) 830"),
+            !cfg!(target_os = "android")
+        );
+        assert!(driver_can_compile_viewport("Mali-G78"));
     }
 
     #[test]

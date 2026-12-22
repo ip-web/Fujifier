@@ -184,6 +184,29 @@ full-frame/loupe optimisation, not a prerequisite for the viewport.
   off by default, so the CPU preview stays reachable. Nothing was
   measured on the phone in this step (no device attached).
 
+## Android: the GPU viewport stays off on Adreno
+
+On a Galaxy Z Fold6 (Snapdragon 8 Elite, Adreno 830, Android 17) every
+pipeline compiled from `viewport.wgsl` kills the process: the single-pass
+`fs_main` pipeline first (`Renderer::build` at `render/mod.rs:829`), and
+after skipping that the split module's `fs_develop` pass too
+(`mod.rs:855`). The SIGSEGV is inside the vendor compiler
+`libllvm-qgl.so` from `vkCreateGraphicsPipelines`
+(`gc_viewport_adapter_info` -> `Renderer::new`). The Adreno 730 refused
+the same shader as a validation error (`device/S22U_VIEWPORT.md`); a
+driver crash cannot be caught the way wgpu's error scopes catch a
+refusal, so the single-pass-then-split fallback never runs.
+
+`greycard_ffi` therefore reports `shader_compiled = 0` for an Adreno
+adapter on Android without compiling anything
+(`viewport::driver_can_compile_viewport`); `probe`,
+`gc_viewport_capability` and `gc_viewport_create` all respect it. The
+plan answers CPU and the CPU finish draws the preview, as it already did
+on the Adreno 730. Other adapters are unchanged (try the single pass,
+then the split module on a fresh device). Treat the Adreno-Android GPU
+viewport as unavailable until the shader is compatible with Adreno's
+compiler; no ABI change.
+
 ## Still unmeasured / next step
 
 Unmeasured on the phone: the capability query and plan on the Adreno
