@@ -1000,9 +1000,9 @@ jobs:
           # Every gc_* function is resolved by dlsym, so none is referenced
           # from IL. Check that every ReferenceNativeSymbol export made it
           # into the final binary, not just that the build succeeded.
-          grep -o '<ReferenceNativeSymbol Include="_gc_[a-z0-9_]*"' \
+          grep -o '<ReferenceNativeSymbol Include="gc_[a-z0-9_]*"' \
             Fujify.iOS/Fujify.iOS.csproj \
-            | sed 's/.*Include="//;s/"$//' | sort -u > expected-gc-exports.txt
+            | sed 's/.*Include="/_/;s/"$//' | sort -u > expected-gc-exports.txt
           nm -gU "$APP_BINARY" | awk '{print $NF}' | sort -u > app-exports.txt
           comm -23 expected-gc-exports.txt app-exports.txt > missing-gc-exports.txt
           if [ -s missing-gc-exports.txt ]; then

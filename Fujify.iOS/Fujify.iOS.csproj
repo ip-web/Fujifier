@@ -56,60 +56,61 @@
        against dead stripping). Keep the default explicit-export mode: turning
        it off localizes/breaks native symbols on newer iOS workloads.
        Regenerate this list from the extern gc_* declarations in
-       Fujify/Services/PhotoEditor/GreyCardNative.cs when the ABI grows. -->
+       Fujify/Services/PhotoEditor/GreyCardNative.cs when the ABI grows.
+       Names are C identifiers: the SDK adds the Mach-O leading underscore. -->
   <ItemGroup>
-    <ReferenceNativeSymbol Include="_gc_abi_version" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_build_fingerprint" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_cancel" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_camera_profile_json" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_develop_crop" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_develop_stages" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_export_linear" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_finish" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_linear" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_profile_clear" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_profile_set" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_debug_stage" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_edit_set_json" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_engine_create" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_engine_destroy" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_export" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_export_metadata_packet" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_film_effects_capability" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_flog2_encode" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_fujifilm_apply" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_image_detail_cache_info" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_image_memory" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_image_open" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_image_prepared_cache_info" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_image_release" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_database_set" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_import_lcp" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_list" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_profile_dir_set" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_resolve" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_set_choice" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lens_set_correction" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lut_clear" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_lut_set" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_masks_clear" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_masks_set_json" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_ping" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_preview" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_preview_region" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_retouch_cache_clear" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_scopes" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_set_crop_develop" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_set_detail_budget" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_adapter_info" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_capability" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_create" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_destroy" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_memory" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_plan" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_render" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_set_source" SymbolType="Function" />
-    <ReferenceNativeSymbol Include="_gc_viewport_set_view" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_abi_version" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_build_fingerprint" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_cancel" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_camera_profile_json" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_develop_crop" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_develop_stages" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_export_linear" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_finish" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_linear" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_profile_clear" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_profile_set" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_debug_stage" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_edit_set_json" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_engine_create" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_engine_destroy" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_export" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_export_metadata_packet" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_film_effects_capability" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_flog2_encode" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_fujifilm_apply" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_image_detail_cache_info" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_image_memory" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_image_open" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_image_prepared_cache_info" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_image_release" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_database_set" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_import_lcp" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_list" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_profile_dir_set" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_resolve" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_set_choice" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lens_set_correction" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lut_clear" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_lut_set" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_masks_clear" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_masks_set_json" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_ping" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_preview" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_preview_region" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_retouch_cache_clear" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_scopes" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_set_crop_develop" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_set_detail_budget" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_adapter_info" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_capability" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_create" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_destroy" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_memory" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_plan" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_render" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_set_source" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="gc_viewport_set_view" SymbolType="Function" />
   </ItemGroup>
 
   <ItemGroup>
